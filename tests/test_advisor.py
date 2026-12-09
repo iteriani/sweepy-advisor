@@ -576,6 +576,65 @@ class AdvisorTests(unittest.TestCase):
             emitted_headlines = [e["advice"].headline for e in events if e.get("type") == "advice"]
             self.assertFalse(any("BUY SKILL" in h for h in emitted_headlines))
 
+            # Now simulate the player buying a skill manually on Turn 22 -> should NOT trigger any brain call!
+            req_before = len(srv.requests)
+            engine.on_packet({"gain_skill_info_array": [{"skill_id": 200121, "level": 1}], "current_turn": 22}, is_request=True)
+            engine.on_packet({
+                "data_headers": {"viewer_id": 12345, "result_code": 1},
+                "data": {
+                    "chara_info": {
+                        "single_mode_chara_id": 7001,
+                        "card_id": 100101,
+                        "scenario_id": 5,
+                        "turn": 22,
+                        "playing_state": 1,
+                        "vital": 80,
+                        "max_vital": 100,
+                        "motivation": 5,
+                        "speed": 500,
+                        "stamina": 400,
+                        "power": 400,
+                        "guts": 300,
+                        "wiz": 400,
+                        "skill_point": 320,
+                        "skill_array": [{"skill_id": 200121, "level": 1}],
+                    }
+                },
+            }, is_request=False)
+            # And even if the game reloads career state after exiting the skill menu:
+            engine.on_packet({
+                "data_headers": {"viewer_id": 12345, "result_code": 1},
+                "data": {
+                    "single_mode_load_common": {
+                        "chara_info": {
+                            "single_mode_chara_id": 7001,
+                            "card_id": 100101,
+                            "scenario_id": 5,
+                            "turn": 22,
+                            "playing_state": 1,
+                            "vital": 80,
+                            "max_vital": 100,
+                            "motivation": 5,
+                            "speed": 500,
+                            "stamina": 400,
+                            "power": 400,
+                            "guts": 300,
+                            "wiz": 400,
+                            "skill_point": 320,
+                            "skill_array": [{"skill_id": 200121, "level": 1}],
+                        },
+                        "home_info": {"command_info_array": []},
+                        "venus_data_set": {"venus_chara_info_array": []},
+                        "unchecked_event_array": [],
+                    }
+                },
+            }, is_request=False)
+            time.sleep(0.15)
+            self.assertEqual(len(srv.requests), req_before)
+            # Telemetry still reflects the updated real SP (320)
+            telemetry_after = [e["data"] for e in events if e.get("type") == "telemetry"]
+            self.assertEqual(telemetry_after[-1]["sp"], 320)
+
             engine.close()
         finally:
             srv.close()

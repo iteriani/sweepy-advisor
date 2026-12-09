@@ -192,6 +192,7 @@ class AdvisorEngine:
         self._pending_settled_races: list[dict[str, int]] = []
         self._last_command: dict[str, Any] | None = None
         self._last_req_command_id: int = 0
+        self._pending_skill_buy_req: bool = False
         self._active_single_choice: tuple[int, int] | None = None  # (event_id, story_id)
         self._rejected_skills: list[int] = []
         self._rejected_turn: int = 0
@@ -377,6 +378,9 @@ class AdvisorEngine:
             raw_cid = int(payload.get("command_id") or 0)
             self._last_req_command_id = raw_cid if raw_cid != 0 else int(payload.get("command_group_id") or 0)
 
+        if any(k in payload for k in ("gain_skill_info_array", "skill_select_array", "skill_Select_array")):
+            self._pending_skill_buy_req = True
+
     def _handle_response_locked(self, decoded: dict[str, Any]) -> None:
         headers = decoded.get("data_headers")
         if isinstance(headers, dict):
@@ -395,6 +399,28 @@ class AdvisorEngine:
 
         update = _normalize_update(data_block)
         has_wrapper = any(isinstance(data_block.get(k), dict) for k in _COMMON_WRAPPERS)
+
+        # Detect manual skill purchase (request flag or skill-only chara_info response)
+        prev_chara = self._state.get("chara_info") if isinstance(self._state.get("chara_info"), dict) else {}
+        inc_chara_pre = update.get("chara_info") if isinstance(update.get("chara_info"), dict) else None
+        is_skill_buy_resp = False
+        if self._pending_skill_buy_req:
+            self._pending_skill_buy_req = False
+            if inc_chara_pre is not None and not has_wrapper:
+                is_skill_buy_resp = True
+        elif (
+            not has_wrapper
+            and inc_chara_pre is not None
+            and prev_chara
+            and (set(data_block.keys()) & _CAREER_SIGNAL_KEYS) == {"chara_info"}
+            and int(inc_chara_pre.get("turn") or 0) == int(prev_chara.get("turn") or 0)
+            and int(inc_chara_pre.get("playing_state") or 0) == int(prev_chara.get("playing_state") or 0)
+            and (
+                inc_chara_pre.get("skill_array") != prev_chara.get("skill_array")
+                or int(inc_chara_pre.get("skill_point") or 0) < int(prev_chara.get("skill_point") or 0)
+            )
+        ):
+            is_skill_buy_resp = True
 
         # Detect career switch
         inc_chara = update.get("chara_info")
@@ -607,6 +633,15 @@ class AdvisorEngine:
             )
             return
 
+        # Ignore manual skill purchases (still merged above so SP telemetry updates)
+        if is_skill_buy_resp:
+            advise_skills = bool(self.config.data.get("advise_skills", False))
+            last_was_skill_advice = bool(
+                self._last_advice is not None and self._last_advice.category == "skills"
+            )
+            if not advise_skills or not last_was_skill_advice:
+                return
+
         # Decide whether to consult Sweepy brain
         if self.config.data.get("auto_ask", True):
             self._schedule_decision_locked(force=False)
@@ -622,6 +657,7 @@ class AdvisorEngine:
         self._pending_drained_stories.clear()
         self._pending_settled_races.clear()
         self._last_command = None
+        self._pending_skill_buy_req = False
         self._active_single_choice = None
         self._rejected_skills.clear()
         self._rejected_turn = 0
@@ -758,8 +794,16 @@ class AdvisorEngine:
         stripped = strip_career_state(self._state, scenario_id=self._scenario_id)
         if not advise_skills and isinstance(stripped.get("chara_info"), dict):
             stripped["chara_info"] = dict(stripped["chara_info"], skill_point=0)
+        fp_src = dict(stripped)
+        if not advise_skills:
+            fp_src.pop("command_result", None)
+            if isinstance(fp_src.get("chara_info"), dict):
+                ci_fp = dict(fp_src["chara_info"])
+                ci_fp.pop("skill_array", None)
+                ci_fp.pop("skill_point", None)
+                fp_src["chara_info"] = ci_fp
         fp = hashlib.sha256(
-            json.dumps(stripped, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            json.dumps(fp_src, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         ).hexdigest()
         if not force and fp == self._last_fingerprint:
             return
