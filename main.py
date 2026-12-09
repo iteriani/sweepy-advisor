@@ -1,0 +1,136 @@
+from __future__ import annotations
+
+import argparse
+import signal
+import sys
+import threading
+import time
+from typing import Any, Sequence
+
+from advisor.config import AdvisorConfig
+from advisor.formatter import Advice
+from advisor.frida_hook import FridaInterceptor
+from advisor.mdb import MasterDB
+from advisor.state_engine import AdvisorEngine
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="sweepy-advisor",
+        description="Live Frida-powered Umamusume advisor overlay using the Sweepy brain server.",
+    )
+    parser.add_argument("--api-key", type=str, default=None, help="Sweepy API bearer key (saved to config.json)")
+    parser.add_argument("--api-url", type=str, default=None, help="Sweepy API base URL (default: https://mayano.top/sweepy)")
+    parser.add_argument("--process", type=str, default=None, help="Game process name (default: UmamusumePrettyDerby.exe)")
+    parser.add_argument("--mdb", type=str, default=None, help="Path to master.mdb")
+    parser.add_argument("--burn-clocks", action="store_true", help="Advise using alarm clocks to aim for 1st place")
+    parser.add_argument("--cli", action="store_true", help="Run in terminal-only mode without the Tkinter overlay")
+    parser.add_argument("--config", type=str, default=None, help="Custom path for config.json")
+    return parser
+
+
+def _run_cli_mode(config: AdvisorConfig, mdb: MasterDB) -> int:
+    stop_ev = threading.Event()
+
+    def _on_event(ev: dict[str, Any]) -> None:
+        etype = ev.get("type")
+        if etype == "frida_status":
+            print(f"[Frida] {ev.get('status')}: {ev.get('detail')}", flush=True)
+        elif etype == "brain_status":
+            print(f"[Brain] {ev.get('status')}: {ev.get('detail')}", flush=True)
+        elif etype == "telemetry":
+            t = ev["data"]
+            s = t["stats"]
+            print(
+                f"[State] {t['chara_name']} [{t['scenario_label']}] T{t['turn']} | "
+                f"HP {t['vital']}/{t['max_vital']} | SP {t['sp']} | "
+                f"SPD {s['speed'][0]} STA {s['stamina'][0]} POW {s['power'][0]} GUT {s['guts'][0]} WIT {s['wiz'][0]}",
+                flush=True,
+            )
+        elif etype == "advice":
+            adv: Advice = ev["advice"]
+            line = f"\n>>> {adv.headline}"
+            if adv.subline:
+                line += f"\n    {adv.subline}"
+            print(line + "\n", flush=True)
+        elif etype == "log":
+            print(f"[Log] {ev.get('message')}", flush=True)
+
+    engine = AdvisorEngine(config, mdb, _on_event)
+    hook = FridaInterceptor(
+        config.data["process_name"],
+        on_packet=engine.on_packet,
+        on_status=lambda st, detail: _on_event({"type": "frida_status", "status": st, "detail": detail}),
+    )
+
+    def _sig(_signum: int, _frame: Any) -> None:
+        stop_ev.set()
+
+    signal.signal(signal.SIGINT, _sig)
+    signal.signal(signal.SIGTERM, _sig)
+
+    engine.check_brain_async()
+    hook.start()
+    print("Sweepy Advisor running in CLI mode. Press Ctrl+C to stop.", flush=True)
+    try:
+        while not stop_ev.is_set():
+            time.sleep(0.25)
+    finally:
+        hook.stop()
+        engine.close()
+    return 0
+
+
+def _run_overlay_mode(config: AdvisorConfig, mdb: MasterDB) -> int:
+    from advisor.overlay import AdvisorOverlay
+
+    overlay_ref: list[AdvisorOverlay] = []
+
+    def _dispatch(ev: dict[str, Any]) -> None:
+        if overlay_ref:
+            overlay_ref[0].push_event(ev)
+
+    engine = AdvisorEngine(config, mdb, _dispatch)
+    overlay = AdvisorOverlay(config, engine)
+    overlay_ref.append(overlay)
+
+    hook = FridaInterceptor(
+        config.data["process_name"],
+        on_packet=engine.on_packet,
+        on_status=lambda st, detail: _dispatch({"type": "frida_status", "status": st, "detail": detail}),
+    )
+    engine.check_brain_async()
+    hook.start()
+    try:
+        overlay.mainloop()
+    finally:
+        hook.stop()
+        engine.close()
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_arg_parser().parse_args(argv)
+    config = AdvisorConfig(args.config)
+    patch: dict[str, Any] = {}
+    if args.api_key:
+        patch["api_key"] = args.api_key
+    if args.api_url:
+        patch["api_url"] = args.api_url
+    if args.process:
+        patch["process_name"] = args.process
+    if args.mdb:
+        patch["mdb_path"] = args.mdb
+    if args.burn_clocks:
+        patch["burn_clocks"] = True
+    if patch:
+        config.update(**patch)
+
+    mdb = MasterDB(config.data["mdb_path"])
+    if args.cli:
+        return _run_cli_mode(config, mdb)
+    return _run_overlay_mode(config, mdb)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

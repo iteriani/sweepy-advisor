@@ -1,0 +1,586 @@
+from __future__ import annotations
+
+import base64
+import gzip
+import json
+import struct
+import tempfile
+import threading
+import time
+import unittest
+import zlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import msgpack
+
+from advisor.brain_client import BrainClient
+from advisor.config import AdvisorConfig
+from advisor.formatter import Advice, format_decision
+from advisor.frida_hook import decode_msgpack
+from advisor.mdb import MasterDB
+from advisor.race_binary import decode_player_rank
+from advisor.state_engine import AdvisorEngine
+from advisor.stripper import strip_career_state
+
+
+def _make_race_scenario_b64(horse_count: int, player_frame_order: int, finish_rank: int) -> str:
+    """Build a valid gzip+base64 race_scenario binary matching race_binary.decode_player_rank."""
+    buf = bytearray()
+    buf += struct.pack("<ii", 4, 1)  # header_length=4, decoder_version=1
+    buf += struct.pack("<fiii", 10.0, horse_count, 8, 8)  # distance_diff_max, horse_count, horse_stride, result_stride
+    buf += struct.pack("<i", 0)  # pad_before_frames_len
+    buf += struct.pack("<ii", 0, 0)  # frame_count, frame_stride
+    buf += struct.pack("<i", 0)  # pad_before_results_len
+    for idx in range(horse_count):
+        order = (finish_rank - 1) if idx == (player_frame_order - 1) else ((idx + 1) % horse_count)
+        buf += struct.pack("<ii", order, 0)
+    return base64.b64encode(gzip.compress(bytes(buf))).decode("ascii")
+
+
+class _MockSweepyServer:
+    def __init__(self) -> None:
+        self.requests: list[dict[str, Any]] = []
+        self.responses: list[tuple[int, dict[str, Any]]] = []
+        self.gm_jobs: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+        self._lock = threading.Lock()
+
+        parent = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+            def _read_json(self) -> dict[str, Any]:
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length) if length > 0 else b""
+                if self.headers.get("Content-Encoding") == "gzip" and raw:
+                    raw = gzip.decompress(raw)
+                return json.loads(raw.decode("utf-8")) if raw else {}
+
+            def _send_json(self, status: int, obj: dict[str, Any]) -> None:
+                body = gzip.compress(json.dumps(obj).encode("utf-8"))
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self) -> None:
+                if self.path == "/v1/meta":
+                    self._send_json(200, {"ok": True, "contract_version": "1", "scenarios": ["gl", "gm"]})
+                    return
+                if self.path.startswith("/v1/gm/jobs/"):
+                    job_id = self.path.rsplit("/", 1)[-1]
+                    with parent._lock:
+                        steps = parent.gm_jobs.get(job_id) or []
+                        status, payload = steps.pop(0) if steps else (404, {"error": "not_found"})
+                    self._send_json(status, payload)
+                    return
+                self._send_json(404, {"error": "unknown"})
+
+            def do_POST(self) -> None:
+                body = self._read_json()
+                with parent._lock:
+                    parent.requests.append({"path": self.path, "body": body, "headers": dict(self.headers)})
+                    if self.path.endswith("/close"):
+                        self._send_json(200, {"ok": True})
+                        return
+                    if parent.responses:
+                        status, payload = parent.responses.pop(0)
+                    else:
+                        status, payload = 500, {"error": "no_mock_response"}
+                self._send_json(status, payload)
+
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._httpd.server_port}"
+        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._thread.start()
+
+    def queue_response(self, status: int, payload: dict[str, Any]) -> None:
+        with self._lock:
+            self.responses.append((status, payload))
+
+    def queue_gm_job(self, job_id: str, steps: list[tuple[int, dict[str, Any]]]) -> None:
+        with self._lock:
+            self.gm_jobs[job_id] = list(steps)
+
+    def close(self) -> None:
+        self._httpd.shutdown()
+        self._httpd.server_close()
+
+
+class AdvisorTests(unittest.TestCase):
+    def test_decode_msgpack_variants(self) -> None:
+        sample = {"data": {"turn": 12}}
+        packed = msgpack.packb(sample, use_bin_type=True)
+        self.assertEqual(decode_msgpack(packed, is_request=False), sample)
+
+        # Request with 4-byte LE header offset (like dumper)
+        fake_hdr = b"\xaa" * 24
+        req_wire = len(fake_hdr).to_bytes(4, "little") + fake_hdr + packed
+        self.assertEqual(decode_msgpack(req_wire, is_request=True), sample)
+
+    def test_stripper_scrubs_private_and_selects_scenario_keys(self) -> None:
+        raw = {
+            "viewer_id": 123456,
+            "single_mode_load_common": {
+                "chara_info": {
+                    "scenario_id": 5,
+                    "turn": 10,
+                    "viewer_id": 123456,
+                    "trainer_name": "Secret",
+                },
+                "home_info": {"command_info_array": []},
+                "venus_data_set": {"venus_chara_info_array": []},
+                "live_data_set": {"ignored_in_gm": True},
+                "race_start_info": {"program_id": 42, "race_horse_data": [{"x": 1}]},
+            },
+        }
+        stripped = strip_career_state(raw, scenario_id=5)
+        self.assertIn("venus_data_set", stripped)
+        self.assertNotIn("live_data_set", stripped)
+        self.assertNotIn("viewer_id", stripped["chara_info"])
+        self.assertNotIn("trainer_name", stripped["chara_info"])
+        self.assertEqual(stripped["race_start_info"], {"program_id": 42})
+
+    def test_mdb_live_lookups_if_present(self) -> None:
+        mdb = MasterDB()
+        if mdb.loaded:
+            self.assertEqual(mdb.race_info(1)["name"], "February Stakes")
+            self.assertEqual(mdb.square_info(11001)["title"], "Dance Step Basics")
+            self.assertTrue(len(mdb.skills) > 100)
+            self.assertTrue(len(mdb.stories) > 100)
+
+    def test_end_to_end_gm_and_gl_flows(self) -> None:
+        srv = _MockSweepyServer()
+        tmpdir = tempfile.TemporaryDirectory()
+        try:
+            cfg = AdvisorConfig(Path(tmpdir.name) / "config.json")
+            cfg.update(api_url=srv.url, api_key="test-key", burn_clocks=False, auto_ask=True)
+            mdb = MasterDB()
+
+            events: list[dict[str, Any]] = []
+            ev_cond = threading.Condition()
+
+            def _on_event(ev: dict[str, Any]) -> None:
+                with ev_cond:
+                    events.append(ev)
+                    ev_cond.notify_all()
+
+            def _wait_advice(predicate, timeout: float = 5.0) -> Advice:
+                deadline = time.monotonic() + timeout
+                with ev_cond:
+                    while True:
+                        for e in reversed(events):
+                            if e.get("type") == "advice" and predicate(e["advice"]):
+                                return e["advice"]
+                        rem = deadline - time.monotonic()
+                        if rem <= 0:
+                            seen = [e["advice"].headline for e in events if e.get("type") == "advice"]
+                            raise AssertionError(f"Timed out waiting for advice; seen={seen}")
+                        ev_cond.wait(timeout=rem)
+
+            engine = AdvisorEngine(
+                cfg,
+                mdb,
+                _on_event,
+                outcomes_path=str(Path(tmpdir.name) / "outcomes.json"),
+            )
+
+            # 1) Load GM career -> async 202 polling -> spirit_use
+            srv.queue_response(202, {"job_id": "job-1", "status": "queued", "queue_depth": 1, "elapsed_ms": 500})
+            srv.queue_gm_job("job-1", [
+                (202, {"job_id": "job-1", "status": "running", "elapsed_ms": 1200}),
+                (200, {"op": "rpc_step", "params": {"endpoint": "single_mode_venus/spirit_use", "payload": {"current_turn": 15}}}),
+            ])
+
+            engine.on_packet({
+                "data_headers": {"viewer_id": 999888, "result_code": 1},
+                "data": {
+                    "single_mode_load_common": {
+                        "chara_info": {
+                            "single_mode_chara_id": 5001,
+                            "card_id": 100101,
+                            "scenario_id": 5,
+                            "turn": 15,
+                            "playing_state": 1,
+                            "vital": 75,
+                            "max_vital": 100,
+                            "motivation": 4,
+                            "speed": 450,
+                            "stamina": 300,
+                            "power": 380,
+                            "guts": 220,
+                            "wiz": 310,
+                            "skill_point": 180,
+                        },
+                        "home_info": {
+                            "command_info_array": [
+                                {
+                                    "command_id": 101,
+                                    "command_type": 1,
+                                    "training_partner_array": [101, 102],
+                                    "failure_rate": 0,
+                                    "params_inc_dec_info_array": [
+                                        {"target_type": 1, "value": 28},
+                                        {"target_type": 30, "value": 8},
+                                        {"target_type": 10, "value": -21},
+                                    ],
+                                }
+                            ]
+                        },
+                        "venus_data_set": {
+                            "venus_chara_info_array": [
+                                {"chara_id": 9040, "venus_level": 2},
+                                {"chara_id": 9041, "venus_level": 1},
+                                {"chara_id": 9042, "venus_level": 1},
+                            ],
+                            "venus_spirit_active_effect_info_array": [{"chara_id": 9040}],
+                            "spirit_info_array": [],
+                        },
+                        "unchecked_event_array": [],
+                    }
+                },
+            }, is_request=False)
+
+            adv1 = _wait_advice(lambda a: a.category == "wisdom")
+            self.assertIn("DARLEY ARABIAN", adv1.headline)
+            self.assertEqual(srv.requests[-1]["path"], "/v1/gm/decide")
+            self.assertEqual(srv.requests[-1]["body"]["options"]["resume"], True)
+
+            # 2) Player activates wisdom -> next response triggers training advice (Train Speed)
+            srv.queue_response(
+                200,
+                {"op": "rpc_step", "params": {"endpoint": "single_mode_venus/exec_command", "payload": {"command_id": 101, "current_turn": 15}}},
+            )
+            engine.on_packet({
+                "data_headers": {"viewer_id": 999888, "result_code": 1},
+                "data": {
+                    "venus_data_set": {
+                        "venus_chara_info_array": [
+                            {"chara_id": 9040, "venus_level": 3},
+                            {"chara_id": 9041, "venus_level": 1},
+                            {"chara_id": 9042, "venus_level": 1},
+                        ],
+                        "venus_spirit_active_effect_info_array": [{"chara_id": 9040}],
+                        "spirit_info_array": [{"spirit_num": 1, "spirit_id": 1, "effect_group_id": 11}],
+                    }
+                },
+            }, is_request=False)
+
+            adv2 = _wait_advice(lambda a: a.category == "training")
+            self.assertEqual(adv2.headline, "TRAIN SPEED")
+            self.assertEqual(adv2.highlight_facility, "speed")
+            self.assertIn("Spd +28", adv2.subline)
+
+            # 3) Player clicks Speed training -> single-choice event arrives (NO brain call!)
+            req_count_before = len(srv.requests)
+            engine.on_packet({"command_id": 101, "current_turn": 15}, is_request=True)
+            engine.on_packet({
+                "data_headers": {"viewer_id": 999888, "result_code": 1},
+                "data": {
+                    "chara_info": {
+                        "single_mode_chara_id": 5001,
+                        "card_id": 100101,
+                        "scenario_id": 5,
+                        "turn": 16,
+                        "playing_state": 1,
+                        "vital": 54,
+                        "max_vital": 100,
+                        "motivation": 4,
+                        "speed": 478,
+                        "stamina": 300,
+                        "power": 380,
+                        "guts": 220,
+                        "wiz": 310,
+                        "skill_point": 188,
+                    },
+                    "command_result": {"command_id": 101, "result_state": 0},
+                    "unchecked_event_array": [
+                        {
+                            "event_id": 88801,
+                            "story_id": 400001001,
+                            "event_contents_info": {"choice_array": [{"select_index": 1}]},
+                        }
+                    ],
+                },
+            }, is_request=False)
+
+            adv3 = _wait_advice(lambda a: a.category == "continue")
+            self.assertIn("CONTINUE EVENT", adv3.headline)
+            time.sleep(0.15)
+            self.assertEqual(len(srv.requests), req_count_before)
+
+            # 4) Player taps through single-choice -> multi-choice event arrives -> brain picks choice #2
+            srv.queue_response(
+                200,
+                {"op": "rpc_step", "params": {"endpoint": "single_mode_venus/check_event", "payload": {"event_id": 88802, "choice_number": 2}}},
+            )
+            engine.on_packet({
+                "data_headers": {"viewer_id": 999888, "result_code": 1},
+                "data": {
+                    "unchecked_event_array": [
+                        {
+                            "event_id": 88802,
+                            "story_id": 400001002,
+                            "event_contents_info": {
+                                "choice_array": [
+                                    {"select_index": 1},
+                                    {"select_index": 2},
+                                ]
+                            },
+                        }
+                    ]
+                },
+            }, is_request=False)
+
+            adv4 = _wait_advice(lambda a: a.category == "event")
+            self.assertEqual(adv4.headline, "PICK CHOICE #2")
+            self.assertEqual(adv4.highlight_choice_slot, 2)
+            # Verify drained_stories & last_command were forwarded in delta!
+            last_delta = srv.requests[-1]["body"]["delta"]
+            self.assertIn(400001001, last_delta["drained_stories"])
+            self.assertEqual(last_delta["last_command"]["command_id"], 101)
+            self.assertEqual(last_delta["last_command"]["partners"], [101, 102])
+
+            # 5) Player picks choice 2 -> race_macro advised -> race_entry -> race_start (rank decoded) -> race_out (settled_races)
+            srv.queue_response(
+                200,
+                {"op": "race_macro", "params": {"program_id": 1, "running_style": 2, "mandatory": True, "target_rank": 3}},
+            )
+            engine.on_packet({"choice_number": 2}, is_request=True)
+            engine.on_packet({
+                "data_headers": {"viewer_id": 999888, "result_code": 1},
+                "data": {
+                    "chara_info": {
+                        "single_mode_chara_id": 5001,
+                        "card_id": 100101,
+                        "scenario_id": 5,
+                        "turn": 16,
+                        "playing_state": 1,
+                        "vital": 64,
+                        "max_vital": 100,
+                        "motivation": 4,
+                        "speed": 488,
+                        "stamina": 300,
+                        "power": 380,
+                        "guts": 220,
+                        "wiz": 310,
+                        "skill_point": 188,
+                    },
+                    "unchecked_event_array": [],
+                },
+            }, is_request=False)
+
+            adv5 = _wait_advice(lambda a: a.category == "race" and "ENTER RACE" in a.headline)
+            self.assertIn("Pace Chaser", adv5.subline)
+
+            # race_entry (no extra brain call since we already advised program 1 on turn 16)
+            rc_before_race = len(srv.requests)
+            engine.on_packet({
+                "data_headers": {"viewer_id": 999888, "result_code": 1},
+                "data": {
+                    "race_start_info": {
+                        "program_id": 1,
+                        "race_horse_data": [
+                            {"single_mode_chara_id": 5001, "frame_order": 3},
+                        ],
+                    }
+                },
+            }, is_request=False)
+            time.sleep(0.1)
+            self.assertEqual(len(srv.requests), rc_before_race)
+
+            # race_start with rank 5 (> target_rank 3 -> warn ALARM CLOCK!)
+            scen_b64 = _make_race_scenario_b64(horse_count=8, player_frame_order=3, finish_rank=5)
+            engine.on_packet({
+                "data_headers": {"viewer_id": 999888, "result_code": 1},
+                "data": {"race_scenario": scen_b64},
+            }, is_request=False)
+            adv_pred = _wait_advice(lambda a: a.raw_op == "race_prediction")
+            self.assertIn("P5", adv_pred.headline)
+            self.assertIn("ALARM CLOCK", adv_pred.headline)
+
+            # race_end -> rank 1 after retry
+            engine.on_packet({
+                "data_headers": {"viewer_id": 999888, "result_code": 1},
+                "data": {"race_reward_info": {"result_rank": 1}},
+            }, is_request=False)
+            adv_end = _wait_advice(lambda a: a.raw_op == "race_end")
+            self.assertIn("P1", adv_end.headline)
+
+            # race_out -> clears race_start_info & sends settled_races in next brain call + test 422 recovery!
+            srv.queue_response(422, {"code": "stat_regression", "detail": "stats dropped"})
+            srv.queue_response(200, {"op": "rpc_step", "params": {"endpoint": "single_mode_venus/exec_command", "payload": {"command_id": 701}}})
+            engine.on_packet({
+                "data_headers": {"viewer_id": 999888, "result_code": 1},
+                "data": {
+                    "chara_info": {
+                        "single_mode_chara_id": 5001,
+                        "card_id": 100101,
+                        "scenario_id": 5,
+                        "turn": 17,
+                        "playing_state": 1,
+                        "vital": 40,
+                        "max_vital": 100,
+                        "motivation": 4,
+                        "speed": 495,
+                        "stamina": 305,
+                        "power": 385,
+                        "guts": 225,
+                        "wiz": 315,
+                        "skill_point": 220,
+                    },
+                    "home_info": {"command_info_array": []},
+                    "unchecked_event_array": [],
+                },
+            }, is_request=False)
+
+            adv6 = _wait_advice(lambda a: a.category == "rest")
+            self.assertEqual(adv6.headline, "REST")
+            # Confirm close was called on 422 and settled_races was reported
+            paths = [r["path"] for r in srv.requests]
+            self.assertIn("/v1/gm/close", paths)
+            decide_t17 = [r for r in srv.requests if r["path"] == "/v1/gm/decide"][-1]
+            self.assertEqual(decide_t17["body"]["delta"]["settled_races"], [{"turn": 16, "program_id": 1, "result_rank": 1}])
+            self.assertIsNone(decide_t17["body"]["state"].get("race_start_info"))
+
+            # 6) 409 career_complete
+            srv.queue_response(409, {"code": "career_complete", "detail": "done"})
+            engine.on_packet({
+                "data_headers": {"viewer_id": 999888, "result_code": 1},
+                "data": {
+                    "chara_info": {
+                        "single_mode_chara_id": 5001,
+                        "card_id": 100101,
+                        "scenario_id": 5,
+                        "turn": 78,
+                        "playing_state": 5,
+                        "vital": 50,
+                        "max_vital": 100,
+                        "motivation": 5,
+                        "speed": 1200,
+                        "stamina": 800,
+                        "power": 1000,
+                        "guts": 600,
+                        "wiz": 1000,
+                        "skill_point": 0,
+                    },
+                    "unchecked_event_array": [],
+                },
+            }, is_request=False)
+            adv7 = _wait_advice(lambda a: a.raw_op == "career_complete")
+            self.assertIn("CAREER COMPLETE", adv7.headline)
+
+            engine.close()
+        finally:
+            srv.close()
+            tmpdir.cleanup()
+
+    def test_skips_skill_buys_when_advise_skills_disabled(self) -> None:
+        srv = _MockSweepyServer()
+        tmpdir = tempfile.TemporaryDirectory()
+        try:
+            cfg = AdvisorConfig(Path(tmpdir.name) / "config.json")
+            cfg.update(api_url=srv.url, api_key="test-key", advise_skills=False, auto_ask=True)
+            mdb = MasterDB()
+
+            events: list[dict[str, Any]] = []
+            ev_cond = threading.Condition()
+
+            def _on_event(ev: dict[str, Any]) -> None:
+                with ev_cond:
+                    events.append(ev)
+                    ev_cond.notify_all()
+
+            def _wait_advice(predicate, timeout: float = 5.0) -> Advice:
+                deadline = time.monotonic() + timeout
+                with ev_cond:
+                    while True:
+                        for e in reversed(events):
+                            if e.get("type") == "advice" and predicate(e["advice"]):
+                                return e["advice"]
+                        rem = deadline - time.monotonic()
+                        if rem <= 0:
+                            seen = [e["advice"].headline for e in events if e.get("type") == "advice"]
+                            raise AssertionError(f"Timed out waiting for advice; seen={seen}")
+                        ev_cond.wait(timeout=rem)
+
+            engine = AdvisorEngine(cfg, mdb, _on_event, outcomes_path=str(Path(tmpdir.name) / "outcomes.json"))
+
+            # Server tries to recommend skill 200121, then skill 200451, then finally returns Train Power (102)
+            srv.queue_response(200, {
+                "op": "rpc_step",
+                "params": {
+                    "endpoint": "single_mode_venus/gain_skills",
+                    "payload": {"gain_skill_info_array": [{"skill_id": 200121, "level": 1}], "current_turn": 22},
+                },
+            })
+            srv.queue_response(200, {
+                "op": "rpc_step",
+                "params": {
+                    "endpoint": "single_mode_venus/gain_skills",
+                    "payload": {"gain_skill_info_array": [{"skill_id": 200451, "level": 1}], "current_turn": 22},
+                },
+            })
+            srv.queue_response(200, {
+                "op": "rpc_step",
+                "params": {
+                    "endpoint": "single_mode_venus/exec_command",
+                    "payload": {"command_id": 102, "current_turn": 22},
+                },
+            })
+
+            engine.on_packet({
+                "data_headers": {"viewer_id": 12345, "result_code": 1},
+                "data": {
+                    "single_mode_load_common": {
+                        "chara_info": {
+                            "single_mode_chara_id": 7001,
+                            "card_id": 100101,
+                            "scenario_id": 5,
+                            "turn": 22,
+                            "playing_state": 1,
+                            "vital": 80,
+                            "max_vital": 100,
+                            "motivation": 5,
+                            "speed": 500,
+                            "stamina": 400,
+                            "power": 400,
+                            "guts": 300,
+                            "wiz": 400,
+                            "skill_point": 500,
+                        },
+                        "home_info": {"command_info_array": []},
+                        "venus_data_set": {"venus_chara_info_array": []},
+                        "unchecked_event_array": [],
+                    }
+                },
+            }, is_request=False)
+
+            adv = _wait_advice(lambda a: a.category == "training")
+            self.assertEqual(adv.headline, "TRAIN POWER")
+            # Confirm skill_point was masked to 0 in outgoing payload while real SP (500) stayed in telemetry
+            self.assertEqual(srv.requests[0]["body"]["state"]["chara_info"]["skill_point"], 0)
+            telemetry_evs = [e["data"] for e in events if e.get("type") == "telemetry"]
+            self.assertEqual(telemetry_evs[-1]["sp"], 500)
+            # Confirm fallback rejected_skills still worked on the mock server's forced skill responses
+            self.assertEqual(len(srv.requests), 3)
+            self.assertEqual(srv.requests[0]["body"]["delta"]["rejected_skills"], [])
+            self.assertEqual(srv.requests[1]["body"]["delta"]["rejected_skills"], [200121])
+            self.assertEqual(srv.requests[2]["body"]["delta"]["rejected_skills"], [200121, 200451])
+            # Confirm no "BUY SKILL" advice was ever emitted
+            emitted_headlines = [e["advice"].headline for e in events if e.get("type") == "advice"]
+            self.assertFalse(any("BUY SKILL" in h for h in emitted_headlines))
+
+            engine.close()
+        finally:
+            srv.close()
+            tmpdir.cleanup()
+
+
+if __name__ == "__main__":
+    unittest.main()

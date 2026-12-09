@@ -1,0 +1,409 @@
+from __future__ import annotations
+
+import gzip
+import json
+import threading
+import time
+import zlib
+from typing import Any, Callable
+
+from curl_cffi import requests
+
+from advisor.config import validate_brain_url
+
+MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+GM_DECIDE_TIMEOUT = 120.0
+GM_JOB_POLL_INTERVAL = 0.5
+GM_JOB_MAX_WAIT = 600.0
+
+VALID_BRAIN_OPS = frozenset({
+    "rpc_step",
+    "race_macro",
+    "race_resume_macro",
+    "venus_race_macro",
+    "terminal_skills",
+    "terminal_finish",
+})
+
+
+def _scenario_api_segment(scenario_id: int) -> str:
+    return "gm" if int(scenario_id) == 5 else "gl"
+
+
+class BrainAPIError(RuntimeError):
+    def __init__(self, message: str, *, status_code: int | None = None, code: str | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = str(code).strip() if code else None
+
+
+class BrainCancelledError(RuntimeError):
+    """Raised when a newer game state supersedes an in-flight async brain poll."""
+
+
+def _gunzip_limited(raw_bytes: bytes) -> bytes:
+    inflater = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        data = inflater.decompress(raw_bytes, MAX_RESPONSE_BYTES + 1)
+    except zlib.error as exc:
+        raise BrainAPIError(f"bad gzip: {exc}") from exc
+    if len(data) > MAX_RESPONSE_BYTES or inflater.unconsumed_tail:
+        raise BrainAPIError("response too large after gunzip")
+    if not inflater.eof:
+        raise BrainAPIError("truncated gzip")
+    if inflater.unused_data:
+        raise BrainAPIError("gzip trailing data")
+    return data
+
+
+def _decode_response_bytes(raw_bytes: bytes) -> dict[str, Any]:
+    if not raw_bytes:
+        raise BrainAPIError("empty body")
+    data = raw_bytes
+    if len(data) >= 2 and data[:2] == b"\x1f\x8b":
+        data = _gunzip_limited(data)
+    if len(data) > MAX_RESPONSE_BYTES:
+        raise BrainAPIError("response too large")
+    try:
+        parsed = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise BrainAPIError(f"bad json: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise BrainAPIError("response root is not an object")
+    return parsed
+
+
+def _error_code_from_body(raw_bytes: bytes) -> str | None:
+    if not raw_bytes:
+        return None
+    data = raw_bytes
+    if len(data) >= 2 and data[:2] == b"\x1f\x8b":
+        try:
+            data = _gunzip_limited(data)
+        except BrainAPIError:
+            return None
+    try:
+        parsed = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if isinstance(parsed, dict):
+        for key in ("code", "error"):
+            val = parsed.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+            if isinstance(val, dict):
+                inner = val.get("code")
+                if isinstance(inner, str) and inner.strip():
+                    return inner.strip()
+    return None
+
+
+def _error_detail_from_body(raw_bytes: bytes) -> str:
+    if not raw_bytes:
+        return ""
+    data = raw_bytes
+    if len(data) >= 2 and data[:2] == b"\x1f\x8b":
+        try:
+            data = _gunzip_limited(data)
+        except BrainAPIError:
+            return ""
+    try:
+        parsed = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return ""
+    if not isinstance(parsed, dict):
+        return ""
+    detail = parsed.get("detail")
+    if isinstance(detail, dict):
+        detail = detail.get("message") or detail.get("detail")
+    if not isinstance(detail, str):
+        return ""
+    return " ".join(detail.split())[:200]
+
+
+class BrainClient:
+    """Protocol-compatible client for the Sweepy brain server (GL & GM)."""
+
+    def __init__(
+        self,
+        api_url: str,
+        api_key: str,
+        timeout: float = 15.0,
+        on_key_refresh: Callable[[str], None] | None = None,
+    ) -> None:
+        try:
+            self.api_url = validate_brain_url(api_url)
+        except ValueError as exc:
+            raise BrainAPIError(f"bad api_url {api_url!r}: {exc}") from exc
+        self.api_key = str(api_key or "").strip()
+        self.timeout = float(timeout)
+        self.on_key_refresh = on_key_refresh
+        self.session = requests.Session(
+            trust_env=False,
+            allow_redirects=False,
+            max_redirects=0,
+        )
+
+    def _auth_headers(self) -> dict[str, str]:
+        headers = {
+            "Accept": "application/json",
+            "Accept-Encoding": "gzip",
+            "X-Sweepy-Client": "2.0",
+        }
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
+
+    def meta(self) -> dict[str, Any]:
+        url = f"{self.api_url}/v1/meta"
+        try:
+            resp = self.session.get(
+                url,
+                headers=self._auth_headers(),
+                timeout=self.timeout,
+                allow_redirects=False,
+                max_redirects=0,
+            )
+        except Exception as exc:
+            raise BrainAPIError(f"meta request failed ({url}): {exc}") from exc
+        if resp.status_code != 200:
+            raise BrainAPIError(
+                _error_detail_from_body(resp.content) or f"meta: HTTP {resp.status_code}",
+                status_code=resp.status_code,
+                code=_error_code_from_body(resp.content),
+            )
+        parsed = _decode_response_bytes(resp.content)
+        if parsed.get("ok") is not True:
+            raise BrainAPIError("meta missing ok")
+        return parsed
+
+    def health(self) -> dict[str, Any]:
+        url = f"{self.api_url}/v1/health"
+        try:
+            resp = self.session.get(
+                url,
+                headers=self._auth_headers(),
+                timeout=self.timeout,
+                allow_redirects=False,
+                max_redirects=0,
+            )
+        except Exception as exc:
+            raise BrainAPIError(f"health request failed ({url}): {exc}") from exc
+        if resp.status_code != 200:
+            raise BrainAPIError(
+                _error_detail_from_body(resp.content) or f"health: HTTP {resp.status_code}",
+                status_code=resp.status_code,
+                code=_error_code_from_body(resp.content),
+            )
+        parsed = _decode_response_bytes(resp.content)
+        if parsed.get("ok") is not True:
+            raise BrainAPIError("health missing ok")
+        return parsed
+
+    def request_new_key(self) -> str:
+        url = f"{self.api_url}/v1/keys"
+        headers = self._auth_headers()
+        headers.pop("Authorization", None)
+        try:
+            resp = self.session.post(url, headers=headers, timeout=self.timeout)
+        except Exception as exc:
+            raise BrainAPIError(f"key request failed ({url}): {exc}") from exc
+        if resp.status_code != 200:
+            raise BrainAPIError(
+                _error_detail_from_body(resp.content) or f"key: HTTP {resp.status_code}",
+                status_code=resp.status_code,
+                code=_error_code_from_body(resp.content),
+            )
+        payload = _decode_response_bytes(resp.content)
+        secret = str(payload.get("api_key") or "").strip()
+        if not secret:
+            raise BrainAPIError("key response missing api_key")
+        self.api_key = secret
+        if callable(self.on_key_refresh):
+            self.on_key_refresh(secret)
+        return secret
+
+    def decide(
+        self,
+        viewer_id_hash: str,
+        state: dict[str, Any],
+        delta: dict[str, Any],
+        options: dict[str, Any],
+        *,
+        scenario_id: int = 3,
+        on_wait: Callable[[dict[str, Any]], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        if not self.api_key:
+            raise BrainAPIError("No Sweepy API key set (paste key or click Get Key)")
+        if not isinstance(viewer_id_hash, str) or not viewer_id_hash.strip():
+            raise BrainAPIError("viewer_id_hash is empty")
+
+        body_obj = {
+            "viewer_id_hash": viewer_id_hash,
+            "state": state,
+            "delta": delta,
+            "options": options,
+        }
+        raw_json = json.dumps(body_obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        compressed = gzip.compress(raw_json, compresslevel=6)
+        headers = self._auth_headers()
+        headers["Content-Type"] = "application/json"
+        headers["Content-Encoding"] = "gzip"
+        seg = _scenario_api_segment(scenario_id)
+        if seg == "gm":
+            headers["X-Sweepy-Async"] = "1"
+        url = f"{self.api_url}/v1/{seg}/decide"
+        req_timeout = max(self.timeout, GM_DECIDE_TIMEOUT) if seg == "gm" else self.timeout
+
+        for attempt in (0, 1):
+            if cancel_event is not None and cancel_event.is_set():
+                raise BrainCancelledError()
+            try:
+                resp = self.session.post(
+                    url,
+                    data=compressed,
+                    headers=headers,
+                    timeout=req_timeout,
+                    allow_redirects=False,
+                    max_redirects=0,
+                )
+            except Exception as exc:
+                raise BrainAPIError(f"decide request failed ({url}): {exc}") from exc
+            if (
+                attempt == 0
+                and resp.status_code == 403
+                and _error_code_from_body(resp.content) == "key_exhausted"
+            ):
+                self.request_new_key()
+                headers = self._auth_headers()
+                headers["Content-Type"] = "application/json"
+                headers["Content-Encoding"] = "gzip"
+                if seg == "gm":
+                    headers["X-Sweepy-Async"] = "1"
+                continue
+            break
+
+        if resp.status_code == 202 and seg == "gm":
+            queued = _decode_response_bytes(resp.content)
+            job_id = str(queued.get("job_id") or "").strip()
+            if not job_id:
+                raise BrainAPIError("async decide response missing job_id")
+            return self._poll_gm_job(job_id, queued, on_wait=on_wait, cancel_event=cancel_event)
+
+        if resp.status_code != 200:
+            err_code = _error_code_from_body(resp.content)
+            if seg == "gm" and (resp.status_code == 404 or (resp.status_code == 503 and err_code == "gm_disabled")):
+                raise BrainAPIError(
+                    "Grand Masters endpoint (/v1/gm/decide) is not live on this server yet",
+                    status_code=resp.status_code,
+                    code="scenario_unavailable",
+                )
+            detail = _error_detail_from_body(resp.content)
+            raise BrainAPIError(
+                detail or f"decide: HTTP {resp.status_code}",
+                status_code=resp.status_code,
+                code=err_code,
+            )
+
+        parsed = _decode_response_bytes(resp.content)
+        op = parsed.get("op")
+        params = parsed.get("params")
+        if op not in VALID_BRAIN_OPS or not isinstance(params, dict):
+            raise BrainAPIError(f"bad decision: op={op!r}")
+        return parsed
+
+    def _poll_gm_job(
+        self,
+        job_id: str,
+        initial: dict[str, Any],
+        *,
+        on_wait: Callable[[dict[str, Any]], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        poll_url = f"{self.api_url}/v1/gm/jobs/{job_id}"
+        deadline = time.monotonic() + GM_JOB_MAX_WAIT
+        if callable(on_wait):
+            on_wait(initial)
+        transient_errors = 0
+        poll_idx = 0
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                raise BrainCancelledError()
+            if time.monotonic() >= deadline:
+                raise BrainAPIError("GM decision timed out waiting in queue", status_code=504, code="job_timeout")
+            wait_s = 0.20 if poll_idx < 3 else (0.35 if poll_idx < 8 else GM_JOB_POLL_INTERVAL)
+            poll_idx += 1
+            if cancel_event is not None:
+                if cancel_event.wait(timeout=wait_s):
+                    raise BrainCancelledError()
+            else:
+                time.sleep(wait_s)
+            try:
+                resp = self.session.get(
+                    poll_url,
+                    headers=self._auth_headers(),
+                    timeout=max(self.timeout, 15.0),
+                    allow_redirects=False,
+                    max_redirects=0,
+                )
+                transient_errors = 0
+            except Exception as exc:
+                transient_errors += 1
+                if transient_errors >= 5:
+                    raise BrainAPIError(f"job poll failed ({poll_url}): {exc}") from exc
+                continue
+            if resp.status_code == 202:
+                info = _decode_response_bytes(resp.content)
+                if callable(on_wait):
+                    on_wait(info)
+                continue
+            if resp.status_code == 200:
+                parsed = _decode_response_bytes(resp.content)
+                op = parsed.get("op")
+                params = parsed.get("params")
+                if op not in VALID_BRAIN_OPS or not isinstance(params, dict):
+                    raise BrainAPIError(f"bad decision: op={op!r}")
+                return parsed
+            err_code = _error_code_from_body(resp.content)
+            detail = _error_detail_from_body(resp.content)
+            raise BrainAPIError(
+                detail or f"job poll: HTTP {resp.status_code}",
+                status_code=resp.status_code,
+                code=err_code,
+            )
+
+    def close_career(self, viewer_id_hash: str, *, scenario_id: int = 3) -> dict[str, Any]:
+        if not self.api_key or not str(viewer_id_hash or "").strip():
+            return {"ok": False}
+        body_obj = {"viewer_id_hash": viewer_id_hash}
+        raw_json = json.dumps(body_obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        headers = self._auth_headers()
+        headers["Content-Type"] = "application/json"
+        headers["Content-Encoding"] = "gzip"
+        seg = _scenario_api_segment(scenario_id)
+        url = f"{self.api_url}/v1/{seg}/close"
+        try:
+            resp = self.session.post(
+                url,
+                data=gzip.compress(raw_json, compresslevel=6),
+                headers=headers,
+                timeout=self.timeout,
+                allow_redirects=False,
+                max_redirects=0,
+            )
+        except Exception as exc:
+            raise BrainAPIError(f"close request failed ({url}): {exc}") from exc
+        if resp.status_code != 200:
+            raise BrainAPIError(
+                _error_detail_from_body(resp.content) or f"close: HTTP {resp.status_code}",
+                status_code=resp.status_code,
+                code=_error_code_from_body(resp.content),
+            )
+        return _decode_response_bytes(resp.content)
+
+    def close(self) -> None:
+        try:
+            self.session.close()
+        except Exception:
+            pass
