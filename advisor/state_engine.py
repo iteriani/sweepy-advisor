@@ -7,10 +7,16 @@ import time
 from typing import Any, Callable
 
 from advisor.brain_client import BrainAPIError, BrainCancelledError, BrainClient
-from advisor.config import AdvisorConfig
+from advisor.config import (
+    AdvisorConfig,
+    DEFAULT_MODEL_MODE,
+    build_parent_brain_options,
+    normalize_model_mode,
+)
 from advisor.formatter import Advice, GODDESS_LABELS, format_decision
 from advisor.mdb import MasterDB
 from advisor.outcomes import OutcomeTracker
+from advisor.parent_catalog import ParentCatalog
 from advisor.race_binary import decode_player_rank
 from advisor.skill_shop import terminal_skill_bundle
 from advisor.stripper import strip_career_state
@@ -175,6 +181,7 @@ class AdvisorEngine:
         self.on_event = on_event
         self._brain_factory = brain_factory
         self.outcomes = OutcomeTracker(mdb, path=outcomes_path)
+        self.parent_catalog = ParentCatalog()
 
         self._lock = threading.RLock()
         self._brain: BrainClient | None = None
@@ -241,6 +248,7 @@ class AdvisorEngine:
 
     def update_config(self, **patch: Any) -> None:
         needs_brain = any(k in patch for k in ("api_url", "api_key"))
+        needs_session_reset = any(k in patch for k in ("mode", "parent_config"))
         if "advise_skills" in patch:
             with self._lock:
                 self._rejected_skills.clear()
@@ -248,6 +256,8 @@ class AdvisorEngine:
         if needs_brain:
             self._rebuild_brain()
             self.check_brain_async()
+        elif needs_session_reset:
+            self.reset_session_async()
 
     def request_free_key_async(self) -> None:
         def _worker() -> None:
@@ -279,7 +289,9 @@ class AdvisorEngine:
             try:
                 meta = brain.meta()
                 scenarios = ", ".join(str(s).upper() for s in (meta.get("scenarios") or []))
-                self._emit("brain_status", status="ready", detail=f"Connected ({scenarios or 'OK'})")
+                gm_meta = meta.get("gm_model") if isinstance(meta.get("gm_model"), dict) else {}
+                parent_tag = "+Parent" if gm_meta.get("parent_ready") else ""
+                self._emit("brain_status", status="ready", detail=f"Connected ({scenarios or 'OK'}{parent_tag})")
             except Exception as exc:
                 self._emit("brain_status", status="error", detail=str(exc)[:100])
 
@@ -465,15 +477,18 @@ class AdvisorEngine:
             self._last_req_command_id = 0
 
         # Detect race exit (race_out / venus_race_out) before merge
+        state_vds = self._state.get("venus_data_set") if isinstance(self._state.get("venus_data_set"), dict) else {}
         was_in_race = bool(
             self._in_race_pid > 0
             or self._state.get("race_start_info")
             or self._state.get("race_reward_info")
+            or state_vds.get("race_start_info")
+            or state_vds.get("race_reward_info")
         )
         inc_vds = update.get("venus_data_set") if isinstance(update.get("venus_data_set"), dict) else {}
         inc_rsi = update.get("race_start_info") or inc_vds.get("race_start_info")
         inc_scen = update.get("race_scenario") or inc_vds.get("race_scenario")
-        inc_reward = update.get("race_reward_info")
+        inc_reward = update.get("race_reward_info") or inc_vds.get("race_reward_info")
         inc_playing_state = int(inc_chara.get("playing_state") or 0) if isinstance(inc_chara, dict) else 0
         prev_turn = int((self._state.get("chara_info") or {}).get("turn") or 0)
         inc_turn = int(inc_chara.get("turn") or 0) if isinstance(inc_chara, dict) else prev_turn
@@ -541,6 +556,12 @@ class AdvisorEngine:
             self._state["race_start_info"] = None
             self._state["race_scenario"] = None
             self._state.pop("race_reward_info", None)
+            if isinstance(self._state.get("venus_data_set"), dict):
+                vds_clean = dict(self._state["venus_data_set"])
+                vds_clean.pop("race_start_info", None)
+                vds_clean.pop("race_scenario", None)
+                vds_clean.pop("race_reward_info", None)
+                self._state["venus_data_set"] = vds_clean
         else:
             if ("race_start_info" in data_block or has_wrapper) and update.get("race_start_info") is not None:
                 self._state["race_start_info"] = update["race_start_info"]
@@ -592,7 +613,12 @@ class AdvisorEngine:
             self._in_race_turn = cur_turn or self._in_race_turn
 
         if isinstance(inc_scen, str) and inc_scen.strip():
-            rsi_full = inc_rsi if isinstance(inc_rsi, dict) else (self._state.get("race_start_info") or {})
+            cur_vds = self._state.get("venus_data_set") if isinstance(self._state.get("venus_data_set"), dict) else {}
+            rsi_full = (
+                inc_rsi
+                if isinstance(inc_rsi, dict)
+                else (self._state.get("race_start_info") or cur_vds.get("race_start_info") or {})
+            )
             horses = rsi_full.get("race_horse_data") if isinstance(rsi_full, dict) else None
             if isinstance(horses, list) and sm_cid > 0:
                 try:
@@ -834,12 +860,23 @@ class AdvisorEngine:
             delta["rejected_skills"] = list(self._rejected_skills)
             delta["rejected_wisdom"] = False
 
-        options = {
+        req_mode = normalize_model_mode(self.config.data.get("mode"), DEFAULT_MODEL_MODE)
+        # Parent Farmer is unlocked on Grand Masters (5); Grand Live (3) runs scoremaxxer
+        eff_mode = req_mode if (req_mode == "parent_farmer" and self._scenario_id == 5) else DEFAULT_MODEL_MODE
+        options: dict[str, Any] = {
             "burn_clocks": bool(self.config.data.get("burn_clocks", False)),
             "resume": bool(self._resume_pending),
             "scenario_id": int(self._scenario_id),
-            "mode": str(self.config.data.get("mode") or "scoremaxxer"),
+            "mode": eff_mode,
         }
+        if eff_mode == "parent_farmer":
+            valid_map = self.parent_catalog.valid_turn_programs or None
+            options.update(
+                build_parent_brain_options(
+                    self.config.data.get("parent_config"),
+                    valid_turn_programs=valid_map,
+                )
+            )
         self._resume_pending = False
 
         # Cancel any in-flight request for an older state
@@ -852,12 +889,13 @@ class AdvisorEngine:
         state_copy = dict(self._state)
         scen_id = self._scenario_id
         burn_clocks = bool(self.config.data.get("burn_clocks", False))
+        mode_tag = "Parent Farmer" if eff_mode == "parent_farmer" else "Scoremaxxer"
 
         self._set_advice_locked(
             Advice(
                 category="searching",
                 headline="ASKING SWEEPY...",
-                subline=f"Turn {cur_turn} · {SCENARIO_LABELS.get(scen_id, '')}",
+                subline=f"Turn {cur_turn} · {SCENARIO_LABELS.get(scen_id, '')} · {mode_tag}",
             )
         )
 
@@ -969,7 +1007,11 @@ class AdvisorEngine:
                         pass
                     if _is_stale():
                         return
-                    bundle = terminal_skill_bundle(state_snapshot.get("chara_info")) if advise_skills else []
+                    bundle = (
+                        terminal_skill_bundle(state_snapshot.get("chara_info"))
+                        if (advise_skills and cur_options.get("mode") != "parent_farmer")
+                        else []
+                    )
                     if bundle:
                         names = [self.mdb.skill_name(b["skill_id"]) for b in bundle]
                         adv = Advice(
@@ -1103,6 +1145,13 @@ class AdvisorEngine:
                         "mandatory": bool(params.get("mandatory", False)),
                         "target_rank": int(params.get("target_rank") or 18),
                     }
+            elif op == "venus_race_macro":
+                self._last_advised_race = {
+                    "turn": turn,
+                    "program_id": 0,
+                    "mandatory": bool(burn_clocks),
+                    "target_rank": 1 if burn_clocks else 18,
+                }
 
             adv = format_decision(decision, state_snapshot, self.mdb, burn_clocks=burn_clocks)
             self._set_advice_locked(adv)

@@ -165,12 +165,13 @@ def format_decision(
 
     if op == "venus_race_macro":
         phase = str(params.get("phase") or "entry")
+        clock_note = " · Use Clock if not 1st" if burn_clocks else ""
         if phase == "entry":
             headline = "ENTER GRAND MASTERS RACE"
-            subline = "Enter the Goddess Cup / Grand Masters race now"
+            subline = f"Enter the Goddess Cup / Grand Masters race now{clock_note}"
         elif phase == "start":
             headline = "START GRAND MASTERS RACE"
-            subline = "Proceed to start the Grand Masters race"
+            subline = f"Proceed to start the Grand Masters race{clock_note}"
         else:
             headline = f"FINISH GRAND MASTERS RACE ({phase})"
             subline = "Tap through the race result screen"

@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 import argparse
+import json
 import signal
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Any, Sequence
 
-from advisor.config import AdvisorConfig
+from advisor.config import AdvisorConfig, normalize_model_mode, normalize_parent_config
 from advisor.formatter import Advice
 from advisor.frida_hook import FridaInterceptor
 from advisor.mdb import MasterDB
+from advisor.parent_catalog import ParentCatalog
 from advisor.state_engine import AdvisorEngine
 
 
@@ -23,6 +26,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--api-url", type=str, default=None, help="Sweepy API base URL (default: https://mayano.top/sweepy)")
     parser.add_argument("--process", type=str, default=None, help="Game process name (default: UmamusumePrettyDerby.exe)")
     parser.add_argument("--mdb", type=str, default=None, help="Path to master.mdb")
+    parser.add_argument("--mode", type=str, default=None, help="Model mode: scoremaxxer or parent_farmer (Grand Masters)")
+    parser.add_argument("--parent-preset", type=str, default=None, help="Parent Farmer race schedule preset slug")
+    parser.add_argument("--parent-config", type=str, default=None, help="Path to Parent Farmer config JSON")
     parser.add_argument("--burn-clocks", action="store_true", help="Advise using alarm clocks to aim for 1st place")
     parser.add_argument("--cli", action="store_true", help="Run in terminal-only mode without the Tkinter overlay")
     parser.add_argument("--config", type=str, default=None, help="Custom path for config.json")
@@ -123,6 +129,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         patch["mdb_path"] = args.mdb
     if args.burn_clocks:
         patch["burn_clocks"] = True
+    if args.mode:
+        patch["mode"] = normalize_model_mode(args.mode)
+    if args.parent_config or args.parent_preset:
+        p_cat = ParentCatalog()
+        p_cfg = dict(config.data.get("parent_config") or {})
+        if args.parent_config:
+            loaded_p = json.loads(Path(args.parent_config).read_text(encoding="utf-8"))
+            if isinstance(loaded_p, dict):
+                p_cfg.update(loaded_p)
+        if args.parent_preset:
+            preset = p_cat.preset_by_slug(args.parent_preset)
+            if preset is not None:
+                p_cfg["race_schedule"] = dict(preset.get("schedule") or {})
+                p_cfg["schedule_preset"] = str(preset.get("slug") or args.parent_preset)
+        patch["parent_config"] = normalize_parent_config(
+            p_cfg,
+            valid_turn_programs=p_cat.valid_turn_programs or None,
+        )
+        if not args.mode:
+            patch["mode"] = "parent_farmer"
     if patch:
         config.update(**patch)
 

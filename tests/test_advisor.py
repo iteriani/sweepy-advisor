@@ -640,6 +640,102 @@ class AdvisorTests(unittest.TestCase):
             srv.close()
             tmpdir.cleanup()
 
+    def test_parent_farmer_options_and_gm_nested_race_reward(self) -> None:
+        srv = _MockSweepyServer()
+        tmpdir = tempfile.TemporaryDirectory()
+        try:
+            cfg = AdvisorConfig(Path(tmpdir.name) / "config.json")
+            cfg.update(
+                api_url=srv.url,
+                api_key="test-key",
+                mode="parent_farmer",
+                parent_config={
+                    "schedule_preset": "classic_triple_crown",
+                    "race_schedule": {"31": 163, "34": 166, "44": 168},
+                    "filter_masks": [16383, 12, 3, 15, 1, 15, 15, 15, 3],
+                },
+                auto_ask=True,
+            )
+            mdb = MasterDB()
+
+            events: list[dict[str, Any]] = []
+            ev_cond = threading.Condition()
+
+            def _on_event(ev: dict[str, Any]) -> None:
+                with ev_cond:
+                    events.append(ev)
+                    ev_cond.notify_all()
+
+            def _wait_advice(predicate, timeout: float = 5.0) -> Advice:
+                deadline = time.monotonic() + timeout
+                with ev_cond:
+                    while True:
+                        for e in reversed(events):
+                            if e.get("type") == "advice" and predicate(e["advice"]):
+                                return e["advice"]
+                        rem = deadline - time.monotonic()
+                        if rem <= 0:
+                            seen = [e["advice"].headline for e in events if e.get("type") == "advice"]
+                            raise AssertionError(f"Timed out waiting for advice; seen={seen}")
+                        ev_cond.wait(timeout=rem)
+
+            engine = AdvisorEngine(cfg, mdb, _on_event, outcomes_path=str(Path(tmpdir.name) / "outcomes.json"))
+
+            srv.queue_response(200, {
+                "op": "race_macro",
+                "params": {"program_id": 163, "running_style": 2, "mandatory": False, "target_rank": 1},
+            })
+
+            engine.on_packet({
+                "data_headers": {"viewer_id": 54321, "result_code": 1},
+                "data": {
+                    "single_mode_load_common": {
+                        "chara_info": {
+                            "single_mode_chara_id": 8001,
+                            "card_id": 100101,
+                            "scenario_id": 5,
+                            "turn": 31,
+                            "playing_state": 1,
+                            "vital": 80,
+                            "max_vital": 100,
+                            "motivation": 5,
+                            "speed": 600,
+                            "stamina": 500,
+                            "power": 500,
+                            "guts": 350,
+                            "wiz": 450,
+                            "skill_point": 300,
+                        },
+                        "home_info": {"command_info_array": []},
+                        "venus_data_set": {"venus_chara_info_array": []},
+                        "unchecked_event_array": [],
+                    }
+                },
+            }, is_request=False)
+
+            adv = _wait_advice(lambda a: a.category == "race")
+            self.assertIn("ENTER RACE", adv.headline)
+            opts = srv.requests[-1]["body"]["options"]
+            self.assertEqual(opts["mode"], "parent_farmer")
+            self.assertTrue(opts["parent_mode"])
+            self.assertEqual(opts["parent_filter_masks"], [16383, 12, 3, 15, 1, 15, 15, 15, 3])
+            self.assertEqual(opts["parent_race_schedule"], {"31": 163, "34": 166, "44": 168})
+            self.assertEqual(len(opts["parent_sched_pids79"]), 79)
+            self.assertEqual(opts["parent_sched_pids79"][31], 163)
+
+            # Nested venus_data_set.race_reward_info on GM races should be detected cleanly
+            engine.on_packet({
+                "data_headers": {"viewer_id": 54321, "result_code": 1},
+                "data": {"venus_data_set": {"race_reward_info": {"result_rank": 1}}},
+            }, is_request=False)
+            adv_end = _wait_advice(lambda a: a.raw_op == "race_end")
+            self.assertIn("P1", adv_end.headline)
+
+            engine.close()
+        finally:
+            srv.close()
+            tmpdir.cleanup()
+
 
 if __name__ == "__main__":
     unittest.main()

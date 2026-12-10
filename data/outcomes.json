@@ -520,10 +520,10 @@
     "0": {
       "1": {
         "speed": 7,
-        "stamina": 7,
-        "power": 7,
-        "wiz": 7,
-        "guts": 7
+        "stamina": 8,
+        "power": 8,
+        "wiz": 8,
+        "guts": 8
       },
       "2": {
         "wiz": 4
@@ -1114,6 +1114,11 @@
       "1": {
         "wiz": 20
       }
+    },
+    "0": {
+      "1": {
+        "stamina": 20
+      }
     }
   },
   "Hearty Chanko! ☆": {
@@ -1344,6 +1349,12 @@
           "20209": 1
         }
       }
+    },
+    "0": {
+      "1": {
+        "speed": 5,
+        "vital": 17
+      }
     }
   },
   "Giving up Candy's No Big Deal": {
@@ -1356,7 +1367,8 @@
   "New Year's Resolutions": {
     "0": {
       "1": {
-        "wiz": 25
+        "wiz": 25,
+        "stamina": 25
       }
     }
   },
@@ -1380,7 +1392,9 @@
         "stamina": 15,
         "power": 15,
         "guts": 15,
-        "vital": 45
+        "vital": 45,
+        "motivation": 1,
+        "playing_state": -4
       }
     }
   },
@@ -1414,6 +1428,63 @@
     "1": {
       "1": {
         "wiz": 18
+      }
+    }
+  },
+  "For an Adorable Younger Student": {
+    "1": {
+      "1": {
+        "speed": 10,
+        "vital": 5
+      }
+    }
+  },
+  "Maya's Race Class ☆": {
+    "0": {
+      "1": {
+        "stamina": 10,
+        "skill_point": 15
+      }
+    }
+  },
+  "Mayano Takes Off ☆": {
+    "1": {
+      "1": {
+        "stamina": 20
+      }
+    }
+  },
+  "Tips from a Top Model!": {
+    "1": {
+      "1": {
+        "speed": 10
+      }
+    }
+  },
+  "Drive Destination": {
+    "0": {
+      "1": {
+        "speed": 5
+      }
+    }
+  },
+  "Maya's Thrilling ☆ Test of Courage": {
+    "0": {
+      "1": {
+        "power": 20
+      }
+    }
+  },
+  "Those Who Ran Before": {
+    "0": {
+      "1": {
+        "speed": 5,
+        "stamina": 10,
+        "power": 5,
+        "wiz": 10,
+        "guts": 10,
+        "skill_point": 40,
+        "playing_state": -4
       }
     }
   }

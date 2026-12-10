@@ -4,7 +4,12 @@ import queue
 import tkinter as tk
 from typing import Any
 
-from advisor.config import AdvisorConfig
+from advisor.config import (
+    AdvisorConfig,
+    PARENT_FILTER_FULL_MASKS,
+    PARENT_FILTER_ROW_WIDTHS,
+    normalize_parent_config,
+)
 from advisor.formatter import Advice
 from advisor.state_engine import AdvisorEngine
 
@@ -68,6 +73,7 @@ class AdvisorOverlay(tk.Tk):
         self._highlight_choice: int | None = None
         self._highlight_facility: str | None = None
         self._settings_visible = False
+        self._parent_dialog: tk.Toplevel | None = None
 
         self._build_title_bar()
         self._build_hero_banner()
@@ -501,6 +507,17 @@ class AdvisorOverlay(tk.Tk):
             font=("Consolas", 8),
         ).pack(side="left", padx=(0, 8))
 
+        self.btn_mode = tk.Button(
+            toolbar,
+            text="",
+            command=self._toggle_mode,
+            bd=0,
+            font=("Consolas", 8, "bold"),
+            padx=8,
+            pady=2,
+        )
+        self.btn_mode.pack(side="left", padx=(4, 6))
+
         tk.Button(
             toolbar,
             text="Re-ask Now",
@@ -529,6 +546,77 @@ class AdvisorOverlay(tk.Tk):
             pady=2,
         ).pack(side="right", padx=3)
 
+        # Parent Farmer config strip (visible only when Parent Farmer mode is active)
+        self.parent_bar = tk.Frame(self, bg="#161b22", highlightbackground="#d29922", highlightthickness=1)
+        tk.Label(
+            self.parent_bar,
+            text="Parent Schedule:",
+            fg="#ffeaa7",
+            bg="#161b22",
+            font=("Consolas", 8, "bold"),
+        ).pack(side="left", padx=(8, 4), pady=4)
+
+        presets = self.engine.parent_catalog.schedule_presets
+        self._preset_label_to_slug: dict[str, str] = {}
+        self._preset_slug_to_label: dict[str, str] = {}
+        preset_labels: list[str] = []
+        for p in presets:
+            slug = str(p.get("slug") or "")
+            label = str(p.get("label") or slug)
+            self._preset_label_to_slug[label] = slug
+            self._preset_slug_to_label[slug] = label
+            preset_labels.append(label)
+        if not preset_labels:
+            preset_labels = ["No Schedule (Free Train)"]
+            self._preset_label_to_slug[preset_labels[0]] = "none"
+            self._preset_slug_to_label["none"] = preset_labels[0]
+
+        cur_pcfg = self.config.data.get("parent_config") or {}
+        cur_slug = str(cur_pcfg.get("schedule_preset") or "none")
+        self.parent_preset_var = tk.StringVar(
+            value=self._preset_slug_to_label.get(cur_slug, preset_labels[0])
+        )
+        self.parent_preset_menu = tk.OptionMenu(
+            self.parent_bar,
+            self.parent_preset_var,
+            *preset_labels,
+            command=self._on_parent_preset_selected,
+        )
+        self.parent_preset_menu.configure(
+            bg="#21262d",
+            fg="#e6edf3",
+            activebackground="#30363d",
+            activeforeground="white",
+            highlightthickness=0,
+            bd=0,
+            font=("Consolas", 8),
+        )
+        self.parent_preset_menu["menu"].configure(bg="#161b22", fg="#e6edf3", font=("Consolas", 8))
+        self.parent_preset_menu.pack(side="left", padx=4, pady=3)
+
+        self.parent_summary_lbl = tk.Label(
+            self.parent_bar,
+            text="",
+            fg="#8b949e",
+            bg="#161b22",
+            font=("Consolas", 8),
+        )
+        self.parent_summary_lbl.pack(side="left", padx=6)
+
+        tk.Button(
+            self.parent_bar,
+            text="⚙ Spark Filters",
+            command=self._open_parent_filters_dialog,
+            bg="#21262d",
+            fg="#ffeaa7",
+            activebackground="#30363d",
+            activeforeground="white",
+            bd=0,
+            font=("Consolas", 8, "bold"),
+            padx=8,
+            pady=2,
+        ).pack(side="right", padx=6, pady=3)
+
         # Compact log strip
         self.log_box = tk.Text(
             self,
@@ -542,6 +630,8 @@ class AdvisorOverlay(tk.Tk):
             wrap="word",
         )
         self.log_box.pack(fill="x", padx=10, pady=(0, 8))
+
+        self._refresh_mode_ui()
 
     # ------------------------------------------------------------------
     # Window interactions
@@ -558,6 +648,187 @@ class AdvisorOverlay(tk.Tk):
     def _toggle_advise_skills(self) -> None:
         self.engine.update_config(advise_skills=self.skills_var.get())
         self.engine.reask_now()
+
+    def _toggle_mode(self) -> None:
+        cur = str(self.config.data.get("mode") or "scoremaxxer")
+        nxt = "parent_farmer" if cur != "parent_farmer" else "scoremaxxer"
+        self.engine.update_config(mode=nxt)
+        self._refresh_mode_ui()
+        label = "Parent Farmer" if nxt == "parent_farmer" else "Scoremaxxer"
+        self._append_log(f"Switched mode -> {label}")
+
+    def _refresh_mode_ui(self) -> None:
+        is_parent = str(self.config.data.get("mode") or "scoremaxxer") == "parent_farmer"
+        if is_parent:
+            self.btn_mode.configure(
+                text="MODE: PARENT FARMER",
+                bg="#5c4310",
+                fg="#ffeaa7",
+                activebackground="#7a5a17",
+                activeforeground="white",
+            )
+            pcfg = self.config.data.get("parent_config") or {}
+            rc = len(pcfg.get("race_schedule") or {})
+            f_txt = "All filters" if pcfg.get("filter_preset") == "all" else "Custom filters"
+            self.parent_summary_lbl.configure(text=f"{rc} scheduled · {f_txt}")
+            if not self.parent_bar.winfo_ismapped():
+                self.parent_bar.pack(fill="x", padx=10, pady=(0, 4), before=self.log_box)
+        else:
+            self.btn_mode.configure(
+                text="MODE: SCOREMAXXER",
+                bg="#1b3a4b",
+                fg="#74b9ff",
+                activebackground="#245068",
+                activeforeground="white",
+            )
+            if self.parent_bar.winfo_ismapped():
+                self.parent_bar.pack_forget()
+
+    def _on_parent_preset_selected(self, label: str) -> None:
+        slug = self._preset_label_to_slug.get(label, "none")
+        preset = self.engine.parent_catalog.preset_by_slug(slug)
+        cur = dict(self.config.data.get("parent_config") or {})
+        cur["schedule_preset"] = slug
+        cur["race_schedule"] = dict((preset or {}).get("schedule") or {})
+        norm = normalize_parent_config(
+            cur,
+            valid_turn_programs=self.engine.parent_catalog.valid_turn_programs or None,
+        )
+        self.engine.update_config(parent_config=norm)
+        self._refresh_mode_ui()
+        self._append_log(f"Parent preset -> {label} ({len(norm['race_schedule'])} races)")
+
+    def _open_parent_filters_dialog(self) -> None:
+        if self._parent_dialog is not None and self._parent_dialog.winfo_exists():
+            self._parent_dialog.lift()
+            return
+        rows = self.engine.parent_catalog.filter_rows
+        if not rows:
+            self._append_log("Parent filter metadata not found (data/parent_races.json)")
+            return
+
+        dlg = tk.Toplevel(self)
+        self._parent_dialog = dlg
+        dlg.title("Parent Farmer — Spark Filters")
+        dlg.configure(bg="#0b0d10")
+        dlg.attributes("-topmost", True)
+        dlg.geometry("760x440")
+
+        cur_pcfg = dict(self.config.data.get("parent_config") or {})
+        cur_masks = list(cur_pcfg.get("filter_masks") or PARENT_FILTER_FULL_MASKS)
+
+        tk.Label(
+            dlg,
+            text="Select desired race/spark conditions (unchecked rows default to All)",
+            fg="#c9d1d9",
+            bg="#0b0d10",
+            font=("Consolas", 9, "bold"),
+            anchor="w",
+        ).pack(fill="x", padx=12, pady=(10, 6))
+
+        body = tk.Frame(dlg, bg="#0b0d10")
+        body.pack(fill="both", expand=True, padx=12, pady=4)
+
+        row_vars: list[list[tuple[int, tk.BooleanVar]]] = []
+        for r_idx, row in enumerate(rows):
+            mask = int(cur_masks[r_idx]) if r_idx < len(cur_masks) else PARENT_FILTER_FULL_MASKS[r_idx]
+            rf = tk.Frame(body, bg="#12171e", highlightbackground="#262c36", highlightthickness=1)
+            rf.pack(fill="x", pady=2)
+            tk.Label(
+                rf,
+                text=f"{row.get('label', row.get('key', ''))}:",
+                fg="#ffeaa7",
+                bg="#12171e",
+                font=("Consolas", 8, "bold"),
+                width=16,
+                anchor="w",
+            ).pack(side="left", padx=(6, 4), pady=3)
+
+            opts_frame = tk.Frame(rf, bg="#12171e")
+            opts_frame.pack(side="left", fill="x", expand=True, pady=2)
+            pairs: list[tuple[int, tk.BooleanVar]] = []
+            for idx_opt, opt in enumerate(row.get("options") or []):
+                bit = int(opt.get("bit", idx_opt))
+                var = tk.BooleanVar(value=bool(mask & (1 << bit)))
+                cb = tk.Checkbutton(
+                    opts_frame,
+                    text=str(opt.get("label") or bit),
+                    variable=var,
+                    bg="#12171e",
+                    fg="#e6edf3",
+                    selectcolor="#0b0d10",
+                    activebackground="#12171e",
+                    activeforeground="white",
+                    font=("Consolas", 8),
+                )
+                cb.grid(row=idx_opt // 7, column=idx_opt % 7, sticky="w", padx=3)
+                pairs.append((bit, var))
+            row_vars.append(pairs)
+
+        btn_bar = tk.Frame(dlg, bg="#0b0d10")
+        btn_bar.pack(fill="x", padx=12, pady=8)
+
+        def _set_all() -> None:
+            for pairs in row_vars:
+                for _bit, var in pairs:
+                    var.set(True)
+
+        def _save_and_close() -> None:
+            new_masks: list[int] = []
+            for r_idx, pairs in enumerate(row_vars):
+                m = 0
+                for bit, var in pairs:
+                    if var.get():
+                        m |= 1 << bit
+                full = PARENT_FILTER_FULL_MASKS[r_idx] if r_idx < len(PARENT_FILTER_ROW_WIDTHS) else m
+                new_masks.append(m if m > 0 else full)
+            updated = dict(self.config.data.get("parent_config") or {})
+            updated["filter_masks"] = new_masks
+            updated["filter_preset"] = "all" if new_masks == list(PARENT_FILTER_FULL_MASKS) else "custom"
+            norm = normalize_parent_config(
+                updated,
+                valid_turn_programs=self.engine.parent_catalog.valid_turn_programs or None,
+            )
+            self.engine.update_config(parent_config=norm)
+            self._refresh_mode_ui()
+            self._append_log(f"Saved Parent spark filters ({norm['filter_preset']})")
+            dlg.destroy()
+
+        tk.Button(
+            btn_bar,
+            text="Select All",
+            command=_set_all,
+            bg="#21262d",
+            fg="#e6edf3",
+            bd=0,
+            font=("Consolas", 8),
+            padx=10,
+            pady=4,
+        ).pack(side="left")
+
+        tk.Button(
+            btn_bar,
+            text="Save & Apply",
+            command=_save_and_close,
+            bg="#238636",
+            fg="white",
+            bd=0,
+            font=("Consolas", 8, "bold"),
+            padx=12,
+            pady=4,
+        ).pack(side="right")
+
+        tk.Button(
+            btn_bar,
+            text="Cancel",
+            command=dlg.destroy,
+            bg="#21262d",
+            fg="#c9d1d9",
+            bd=0,
+            font=("Consolas", 8),
+            padx=10,
+            pady=4,
+        ).pack(side="right", padx=(0, 6))
 
     def _toggle_aot(self) -> None:
         self.aot = not self.aot

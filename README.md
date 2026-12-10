@@ -4,7 +4,7 @@ Play Umamusume manually while getting real-time move recommendations from the Sw
 
 Combines:
 - **Frida live traffic interception** from [`SweepTosher/dumper`](https://github.com/SweepTosher/dumper) (`Gallop.HttpHelper.DecompressResponse` & `CompressRequest` in `UmamusumePrettyDerby.exe`) — **no headless bot, no Steam token, no automated clicks**.
-- **Sweepy Brain protocol & state stripper** from [`SweepTosher/umamusume-sweepy`](https://github.com/SweepTosher/umamusume-sweepy) — supports both **Grand Live** (`scenario_id=3`) and **Grand Masters** (`scenario_id=5`, including async job polling).
+- **Sweepy Brain protocol & state stripper** from [`SweepTosher/umamusume-sweepy`](https://github.com/SweepTosher/umamusume-sweepy) — supports **Grand Live** (`scenario_id=3`) and **Grand Masters** (`scenario_id=5`, including async job polling and **Parent Farmer** mode with race schedule presets & spark filters).
 - **Human-readable overlay** powered by your local `master.mdb` — tells you exactly which training, rest, outing, infirmary, race (+ running style & clock advice), event choice (plus `dumper`'s live outcome predictions), Grand Live lesson/song slot, Grand Masters Goddess Wisdom, or skills to pick.
 
 ## Quick Start
