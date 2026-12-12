@@ -67,6 +67,7 @@ def _run_cli_mode(config: AdvisorConfig, mdb: MasterDB) -> int:
         config.data["process_name"],
         on_packet=engine.on_packet,
         on_status=lambda st, detail: _on_event({"type": "frida_status", "status": st, "detail": detail}),
+        on_log=lambda msg: _on_event({"type": "log", "message": msg}),
     )
 
     def _sig(_signum: int, _frame: Any) -> None:
@@ -104,6 +105,7 @@ def _run_overlay_mode(config: AdvisorConfig, mdb: MasterDB) -> int:
         config.data["process_name"],
         on_packet=engine.on_packet,
         on_status=lambda st, detail: _dispatch({"type": "frida_status", "status": st, "detail": detail}),
+        on_log=lambda msg: _dispatch({"type": "log", "message": msg}),
     )
     engine.check_brain_async()
     hook.start()

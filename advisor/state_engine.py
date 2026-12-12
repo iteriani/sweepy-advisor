@@ -407,6 +407,9 @@ class AdvisorEngine:
             return
 
         if not any(k in data_block for k in _CAREER_SIGNAL_KEYS):
+            if not self._state:
+                keys_preview = ", ".join(sorted(str(k) for k in data_block.keys())[:6])
+                self._emit("log", message=f"[Frida] Saw non-career response ({keys_preview})")
             return
 
         update = _normalize_update(data_block)

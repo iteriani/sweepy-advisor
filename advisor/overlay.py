@@ -231,7 +231,7 @@ class AdvisorOverlay(tk.Tk):
 
         self.hero_subline = tk.Label(
             hero_body,
-            text="Start or open a Grand Masters / Grand Live career in UmamusumePrettyDerby.exe",
+            text="Start/resume a career, or if already in-career, tap an action (or Menu -> Title -> Resume)",
             fg="#b1bac4",
             bg="#12171e",
             font=("Consolas", 10),

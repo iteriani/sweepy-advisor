@@ -58,7 +58,9 @@ if (ga) {
                         try {
                             var data = readManagedArray(retval);
                             if (data) send({t: 'R'}, data);
-                        } catch(e) {}
+                        } catch(e) {
+                            send({t: 'ERR', where: 'DecompressResponse', msg: '' + e});
+                        }
                     }
                 }
             });
@@ -93,12 +95,27 @@ if (ga) {
 """
 
 
+def _unpack_one(buf: bytes) -> Any:
+    try:
+        return msgpack.unpackb(buf, raw=False, strict_map_key=False, unicode_errors="replace")
+    except msgpack.ExtraData as exc:
+        if isinstance(exc.unpacked, dict):
+            return exc.unpacked
+        raise
+
+
 def decode_msgpack(data: bytes | bytearray | memoryview, *, is_request: bool = False) -> Any:
     raw = bytes(data)
     if not raw:
         return None
+    if len(raw) >= 2 and raw[:2] == b"\x1f\x8b":
+        try:
+            import gzip
+            raw = gzip.decompress(raw)
+        except Exception:
+            pass
     try:
-        return msgpack.unpackb(raw, raw=False, strict_map_key=False)
+        return _unpack_one(raw)
     except Exception:
         pass
 
@@ -108,12 +125,12 @@ def decode_msgpack(data: bytes | bytearray | memoryview, *, is_request: bool = F
             header_size = 4 + offset
             if 0 < header_size < len(raw):
                 try:
-                    return msgpack.unpackb(raw[header_size:], raw=False, strict_map_key=False)
+                    return _unpack_one(raw[header_size:])
                 except Exception:
                     pass
         if 0 < offset <= len(raw) - 4:
             try:
-                return msgpack.unpackb(raw[4 : 4 + offset], raw=False, strict_map_key=False)
+                return _unpack_one(raw[4 : 4 + offset])
             except Exception:
                 pass
     return None
@@ -127,10 +144,12 @@ class FridaInterceptor:
         process_name: str,
         on_packet: Callable[[Any, bool], None],
         on_status: Callable[[str, str], None] | None = None,
+        on_log: Callable[[str], None] | None = None,
     ) -> None:
         self.process_name = process_name
         self.on_packet = on_packet
         self.on_status = on_status
+        self.on_log = on_log
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._session: Any = None
@@ -159,6 +178,13 @@ class FridaInterceptor:
             except Exception:
                 pass
 
+    def _emit_log(self, msg: str) -> None:
+        if callable(self.on_log):
+            try:
+                self.on_log(msg)
+            except Exception:
+                pass
+
     def _loop(self) -> None:
         try:
             import frida
@@ -182,6 +208,9 @@ class FridaInterceptor:
                 session.on("detached", _on_detached)
 
                 def _on_message(message: dict[str, Any], data: bytes | None) -> None:
+                    if message.get("type") == "error":
+                        self._emit_log(f"[Frida JS Error] {message.get('description') or message}")
+                        return
                     if message.get("type") != "send":
                         return
                     payload = message.get("payload") or {}
@@ -193,15 +222,22 @@ class FridaInterceptor:
                         else:
                             self._emit_status("error", str(payload.get("error") or "Hook failed"))
                         return
+                    if tag == "ERR":
+                        self._emit_log(f"[Frida Hook Err] {payload.get('where')}: {payload.get('msg')}")
+                        return
                     if data is None or tag not in ("Q", "R"):
                         return
                     is_request = tag == "Q"
                     decoded = decode_msgpack(data, is_request=is_request)
-                    if decoded is not None:
-                        try:
-                            self.on_packet(decoded, is_request)
-                        except Exception:
-                            pass
+                    if decoded is None:
+                        if not is_request:
+                            head = bytes(data[:12]).hex()
+                            self._emit_log(f"[Frida] Could not decode R ({len(data)}B, head={head})")
+                        return
+                    try:
+                        self.on_packet(decoded, is_request)
+                    except Exception as exc:
+                        self._emit_log(f"[Frida] Packet handler error ({tag}): {type(exc).__name__}: {exc}")
 
                 script = session.create_script(HOOK_JS)
                 script.on("message", _on_message)
