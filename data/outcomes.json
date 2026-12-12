@@ -49,7 +49,8 @@
       "1": {
         "stamina": 10,
         "power": 10,
-        "guts": 10
+        "guts": 10,
+        "wiz": 10
       }
     }
   },
@@ -67,13 +68,14 @@
       },
       "1": {
         "stamina": 19,
-        "vital": -10,
+        "vital": -20,
         "skill_point": 79,
         "wiz": 22,
         "gained_skill_hints": {
           "20058": 1,
           "20018": 1,
-          "20070": 1
+          "20070": 1,
+          "20013": 1
         },
         "power": 19,
         "guts": 21,
@@ -125,13 +127,16 @@
       },
       "1": {
         "wiz": 12,
-        "skill_point": 56,
+        "skill_point": 60,
         "speed": 16,
         "stamina": 16,
-        "power": 12,
+        "power": 13,
         "guts": 4,
         "vital": -20,
-        "playing_state": -4
+        "playing_state": -4,
+        "gained_skill_hints": {
+          "20002": 1
+        }
       }
     }
   },
@@ -231,7 +236,8 @@
         "wiz": 5,
         "guts": 5,
         "playing_state": -4,
-        "power": 5
+        "power": 5,
+        "stamina": 5
       }
     },
     "1": {
@@ -319,6 +325,12 @@
     "0": {
       "2": {
         "vital": 15
+      },
+      "1": {
+        "vital": 16,
+        "gained_skill_hints": {
+          "20035": 2
+        }
       }
     }
   },
@@ -491,6 +503,14 @@
         "guts": 13,
         "vital": -25,
         "skill_point": 79
+      },
+      "1": {
+        "speed": 5,
+        "vital": -20,
+        "skill_point": 47,
+        "playing_state": -4,
+        "wiz": 8,
+        "stamina": 7
       }
     }
   },
@@ -1343,7 +1363,7 @@
   "Eyes of Tanzanite": {
     "1": {
       "1": {
-        "skill_point": 33,
+        "skill_point": 36,
         "gained_skill_hints": {
           "20107": 1,
           "20209": 1
@@ -1353,7 +1373,13 @@
     "0": {
       "1": {
         "speed": 5,
-        "vital": 17
+        "vital": 17,
+        "motivation": 1
+      }
+    },
+    "2": {
+      "1": {
+        "wiz": 11
       }
     }
   },
@@ -1369,6 +1395,16 @@
       "1": {
         "wiz": 25,
         "stamina": 25
+      }
+    },
+    "2": {
+      "1": {
+        "skill_point": 20
+      }
+    },
+    "1": {
+      "1": {
+        "vital": 20
       }
     }
   },
@@ -1396,6 +1432,15 @@
         "motivation": 1,
         "playing_state": -4
       }
+    },
+    "1": {
+      "1": {
+        "speed": 24,
+        "wiz": 24,
+        "vital": 45,
+        "motivation": 1,
+        "playing_state": -4
+      }
     }
   },
   "New Year's Shrine Visit": {
@@ -1406,6 +1451,16 @@
         "power": 8,
         "wiz": 8,
         "guts": 8
+      }
+    },
+    "2": {
+      "1": {
+        "skill_point": 35
+      }
+    },
+    "0": {
+      "1": {
+        "vital": 30
       }
     }
   },
@@ -1434,8 +1489,8 @@
   "For an Adorable Younger Student": {
     "1": {
       "1": {
-        "speed": 10,
-        "vital": 5
+        "speed": 12,
+        "vital": 6
       }
     }
   },
@@ -1464,7 +1519,14 @@
   "Drive Destination": {
     "0": {
       "1": {
-        "speed": 5
+        "speed": 5,
+        "motivation": 1
+      }
+    },
+    "1": {
+      "1": {
+        "wiz": 5,
+        "motivation": 1
       }
     }
   },
@@ -1480,12 +1542,267 @@
       "1": {
         "speed": 5,
         "stamina": 10,
-        "power": 5,
+        "power": 10,
         "wiz": 10,
         "guts": 10,
         "skill_point": 40,
+        "playing_state": -4,
+        "gained_skill_hints": {
+          "21026": 3
+        }
+      }
+    }
+  },
+  "Teaching Suzuka's Style": {
+    "0": {
+      "1": {
+        "speed": 10
+      }
+    },
+    "1": {
+      "1": {
+        "wiz": 10
+      }
+    }
+  },
+  "Umadol ☆ Special Class!": {
+    "0": {
+      "1": {
+        "speed": 10,
+        "power": 10
+      }
+    }
+  },
+  "White Temptation": {
+    "0": {
+      "1": {
+        "vital": 10,
+        "skill_point": 5
+      }
+    },
+    "1": {
+      "1": {
+        "vital": 30,
+        "skill_point": 10
+      }
+    }
+  },
+  "On My Heels": {
+    "0": {
+      "1": {
+        "speed": 5,
+        "skill_point": 15
+      }
+    }
+  },
+  "Leave it to Me to Help Out! ♪": {
+    "1": {
+      "1": {
+        "stamina": 11
+      }
+    },
+    "0": {
+      "1": {
+        "vital": 16
+      }
+    }
+  },
+  "The Color of the Landscape": {
+    "1": {
+      "1": {
+        "power": 20
+      }
+    }
+  },
+  "Party Time": {
+    "1": {
+      "1": {
+        "stamina": 5,
+        "power": 5
+      }
+    },
+    "0": {
+      "1": {
+        "vital": 10
+      }
+    }
+  },
+  "Firm and Plain, Yet Close to Virtue": {
+    "0": {
+      "1": {
+        "speed": 12
+      }
+    },
+    "1": {
+      "1": {
+        "power": 5,
+        "motivation": 1
+      }
+    }
+  },
+  "Are They Compatible?": {
+    "0": {
+      "1": {
+        "power": 5,
+        "guts": 5,
         "playing_state": -4
       }
+    }
+  },
+  "Urara's ☆ Study Review": {
+    "0": {
+      "1": {
+        "wiz": 6,
+        "vital": 12
+      }
+    }
+  },
+  "Don't Go Overboard!": {
+    "0": {
+      "1": {
+        "stamina": 10,
+        "power": 10,
+        "vital": -5,
+        "gained_skill_hints": {
+          "20025": 1
+        }
+      }
+    }
+  },
+  "The Will to Protect!": {
+    "0": {
+      "1": {
+        "stamina": 11,
+        "power": 11
+      }
+    }
+  },
+  "I'll See You Off to the Sea": {
+    "2": {
+      "1": {
+        "skill_point": 20,
+        "gained_skill_hints": {
+          "20027": 3
+        }
+      }
+    }
+  },
+  "//Absolute Desire": {
+    "1": {
+      "1": {
+        "guts": 5,
+        "max_vital": 4
+      }
+    }
+  },
+  "How to Spend a Rainy Day": {
+    "1": {
+      "1": {
+        "speed": 5,
+        "wiz": 5,
+        "playing_state": -4
+      }
+    }
+  },
+  "Hobbies and Talents": {
+    "0": {
+      "1": {
+        "stamina": 20
+      }
+    }
+  },
+  "Chasing Down Turbo!": {
+    "1": {
+      "1": {
+        "skill_point": 10
+      }
+    }
+  },
+  "Leave it to Me to Be Considerate! ♪": {
+    "1": {
+      "1": {
+        "stamina": 5,
+        "vital": 11
+      }
+    }
+  },
+  "Cozy Memories of Wanko Soba": {
+    "0": {
+      "1": {
+        "motivation": 1,
+        "gained_skill_hints": {
+          "20025": 1
+        }
+      }
+    }
+  },
+  "I'm All Fired Up!": {
+    "0": {
+      "1": {
+        "vital": 15
+      }
+    },
+    "1": {
+      "1": {
+        "gained_skill_hints": {
+          "20053": 1
+        }
+      }
+    }
+  },
+  "Running with Mother Nature": {
+    "1": {
+      "1": {
+        "skill_point": 36
+      }
+    }
+  },
+  "My Little Snowscape": {
+    "0": {
+      "1": {
+        "stamina": 10,
+        "playing_state": -4
+      }
+    },
+    "1": {
+      "1": {
+        "wiz": 10,
+        "playing_state": -4
+      }
+    }
+  },
+  "A Goddess's Love, Vast as the Sea": {
+    "1": {
+      "1": {
+        "motivation": 2
+      }
+    }
+  },
+  "A Legendary Smile in the House!": {
+    "1": {
+      "1": {
+        "speed": 15,
+        "vital": 10,
+        "gained_skill_hints": {
+          "20132": 1
+        }
+      }
+    }
+  },
+  "Our Everlasting Bond! Becoming Heroes with Bono!": {
+    "0": {
+      "1": {
+        "speed": 11,
+        "power": 11,
+        "gained_skill_hints": {
+          "20081": 1
+        }
+      }
+    }
+  },
+  "Eat 'Em and Weep": {
+    "0": {
+      "1": {}
     }
   }
 }

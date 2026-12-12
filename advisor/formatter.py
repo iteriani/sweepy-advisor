@@ -72,6 +72,7 @@ class Advice:
     highlight_facility: str | None = None
     highlight_choice_slot: int | None = None
     raw_op: str = ""
+    action: dict[str, Any] = field(default_factory=dict)
 
     @property
     def color(self) -> str:
@@ -175,7 +176,13 @@ def format_decision(
         else:
             headline = f"FINISH GRAND MASTERS RACE ({phase})"
             subline = "Tap through the race result screen"
-        return Advice(category="race", headline=headline, subline=subline, raw_op=op)
+        return Advice(
+            category="race",
+            headline=headline,
+            subline=subline,
+            raw_op=op,
+            action={"kind": "venus_race", "phase": phase, "burn_clocks": bool(burn_clocks)},
+        )
 
     if op == "terminal_skills":
         raw_arr = (
@@ -252,6 +259,15 @@ def _format_rpc_step(
             subline=subline,
             highlight_facility=fac_key,
             raw_op=f"rpc_step:{endpoint}",
+            action={
+                "kind": category,
+                "command_id": eff_cmd_id,
+                "command_type": cmd_type,
+                "select_id": select_id,
+                "facility": fac_key,
+                "is_pal_outing": bool(eff_cmd_id == 390 or select_id > 0),
+                "is_summer": bool(eff_cmd_id in (304, 601, 602, 603, 604, 605)),
+            },
         )
 
     if endpoint.endswith("/check_event"):
@@ -259,6 +275,9 @@ def _format_rpc_step(
         events = state.get("unchecked_event_array") or []
         ev = events[0] if isinstance(events, list) and events and isinstance(events[0], dict) else {}
         story_id = ev.get("story_id")
+        contents = ev.get("event_contents_info") if isinstance(ev.get("event_contents_info"), dict) else {}
+        choices = contents.get("choice_array") or ev.get("choice_array") or []
+        choice_count = len(choices) if isinstance(choices, list) else 0
         ev_name = mdb.story_name(story_id) if story_id else f"Event #{payload.get('event_id', '?')}"
         if choice_num <= 0:
             return Advice(
@@ -266,6 +285,7 @@ def _format_rpc_step(
                 headline="CONTINUE EVENT",
                 subline=ev_name,
                 raw_op=f"rpc_step:{endpoint}",
+                action={"kind": "continue"},
             )
         return Advice(
             category="event",
@@ -273,6 +293,7 @@ def _format_rpc_step(
             subline=f"Event: {ev_name} (Choice {choice_num} from top)",
             highlight_choice_slot=choice_num,
             raw_op=f"rpc_step:{endpoint}",
+            action={"kind": "event", "choice_slot": choice_num, "choice_count": choice_count},
         )
 
     if endpoint.endswith("/master_square"):
@@ -300,6 +321,7 @@ def _format_rpc_step(
             headline=headline,
             subline=subline,
             raw_op=f"rpc_step:{endpoint}",
+            action={"kind": "lesson", "square_id": sq_id, "slot": slot_num, "title": title},
         )
 
     if endpoint.endswith("/live_start"):
@@ -308,6 +330,7 @@ def _format_rpc_step(
             headline="START GRAND LIVE CONCERT",
             subline="Tap the Concert button to perform now",
             raw_op=f"rpc_step:{endpoint}",
+            action={"kind": "concert"},
         )
 
     if endpoint.endswith("/spirit_use"):
@@ -317,6 +340,7 @@ def _format_rpc_step(
             headline=f"ACTIVATE {goddess.upper()}",
             subline="Use Goddess Wisdom on the home screen before training",
             raw_op=f"rpc_step:{endpoint}",
+            action={"kind": "wisdom", "goddess": goddess},
         )
 
     if endpoint.endswith("/gain_skills"):
@@ -452,6 +476,16 @@ def _format_race_macro(
         headline=headline,
         subline=subline,
         raw_op=op,
+        action={
+            "kind": "race",
+            "phase": phase,
+            "program_id": pid,
+            "race_name": str(info.get("name") or ""),
+            "running_style": int(style_id) if isinstance(style_id, int) else 0,
+            "mandatory": mandatory,
+            "target_rank": target_rank,
+            "clock_limit": clock_limit,
+        },
     )
 
 

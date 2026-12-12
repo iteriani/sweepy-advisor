@@ -185,6 +185,8 @@ class AdvisorConfig:
             "burn_clocks": False,
             "advise_skills": False,
             "auto_ask": True,
+            "autoplay_dry_run": False,
+            "autoplay_delay": 0.55,
             "always_on_top": True,
             "opacity": 0.96,
             "mode": DEFAULT_MODEL_MODE,
@@ -221,6 +223,11 @@ class AdvisorConfig:
         merged["burn_clocks"] = bool(merged.get("burn_clocks", False))
         merged["advise_skills"] = bool(merged.get("advise_skills", False))
         merged["auto_ask"] = bool(merged.get("auto_ask", True))
+        merged["autoplay_dry_run"] = bool(merged.get("autoplay_dry_run", False))
+        try:
+            merged["autoplay_delay"] = max(0.2, min(5.0, float(merged.get("autoplay_delay", 0.55))))
+        except (TypeError, ValueError):
+            merged["autoplay_delay"] = 0.55
         merged["always_on_top"] = bool(merged.get("always_on_top", True))
         try:
             merged["opacity"] = max(0.35, min(1.0, float(merged.get("opacity", 0.96))))

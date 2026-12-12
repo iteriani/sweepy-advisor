@@ -4,6 +4,7 @@ import queue
 import tkinter as tk
 from typing import Any
 
+from advisor.autoplay import AutoPlayer
 from advisor.config import (
     AdvisorConfig,
     PARENT_FILTER_FULL_MASKS,
@@ -12,6 +13,7 @@ from advisor.config import (
 )
 from advisor.formatter import Advice
 from advisor.state_engine import AdvisorEngine
+from advisor.win_input import Rect
 
 MOOD_LABELS: dict[int, tuple[str, str]] = {
     1: ("Awful", "#ff7675"),
@@ -39,14 +41,20 @@ def format_summer_countdown(turn: int) -> str:
 class AdvisorOverlay(tk.Tk):
     """Dark, frameless, always-on-top overlay inspired by SweepTosher/dumper + live Sweepy advice."""
 
-    def __init__(self, config: AdvisorConfig, engine: AdvisorEngine) -> None:
+    def __init__(
+        self,
+        config: AdvisorConfig,
+        engine: AdvisorEngine,
+        autoplayer: AutoPlayer | None = None,
+    ) -> None:
         super().__init__()
         self.config = config
         self.engine = engine
+        self.autoplayer = autoplayer
         self.ui_queue: queue.Queue[dict[str, Any]] = queue.Queue()
 
         self.overrideredirect(True)
-        self.geometry("900x560")
+        self.geometry("920x590")
         self.configure(bg="#0b0d10")
 
         # Keep taskbar presence on Windows even with overrideredirect(True)
@@ -546,6 +554,61 @@ class AdvisorOverlay(tk.Tk):
             pady=2,
         ).pack(side="right", padx=3)
 
+        # Autoplay bar (F8 hotkey toggle + Dry-Run + Target Preview)
+        auto_bar = tk.Frame(self, bg="#0b0d10")
+        auto_bar.pack(fill="x", padx=10, pady=(0, 4))
+
+        self.btn_autoplay = tk.Button(
+            auto_bar,
+            text="AUTOPLAY: OFF [F8]",
+            command=self._toggle_autoplay,
+            bg="#21262d",
+            fg="#8b949e",
+            activebackground="#30363d",
+            activeforeground="white",
+            bd=0,
+            font=("Consolas", 8, "bold"),
+            padx=10,
+            pady=2,
+        )
+        self.btn_autoplay.pack(side="left", padx=(0, 8))
+
+        self.dryrun_var = tk.BooleanVar(value=bool(self.config.data.get("autoplay_dry_run", False)))
+        tk.Checkbutton(
+            auto_bar,
+            text="Dry-Run (log only)",
+            variable=self.dryrun_var,
+            command=self._toggle_dry_run,
+            bg="#0b0d10",
+            fg="#c9d1d9",
+            selectcolor="#161b22",
+            activebackground="#0b0d10",
+            activeforeground="white",
+            font=("Consolas", 8),
+        ).pack(side="left", padx=(0, 8))
+
+        tk.Button(
+            auto_bar,
+            text="Preview Targets",
+            command=self._preview_targets,
+            bg="#21262d",
+            fg="#74b9ff",
+            activebackground="#30363d",
+            activeforeground="white",
+            bd=0,
+            font=("Consolas", 8),
+            padx=8,
+            pady=2,
+        ).pack(side="left", padx=4)
+
+        tk.Label(
+            auto_bar,
+            text="F8 = Pause/Resume  |  Top-Left Corner = Emergency Stop",
+            fg="#6e7681",
+            bg="#0b0d10",
+            font=("Consolas", 8),
+        ).pack(side="right")
+
         # Parent Farmer config strip (visible only when Parent Farmer mode is active)
         self.parent_bar = tk.Frame(self, bg="#161b22", highlightbackground="#d29922", highlightthickness=1)
         tk.Label(
@@ -632,6 +695,51 @@ class AdvisorOverlay(tk.Tk):
         self.log_box.pack(fill="x", padx=10, pady=(0, 8))
 
         self._refresh_mode_ui()
+        self._refresh_autoplay_ui()
+
+    def get_screen_rect(self) -> Rect | None:
+        try:
+            return Rect(
+                int(self.winfo_rootx()),
+                int(self.winfo_rooty()),
+                int(self.winfo_width()),
+                int(self.winfo_height()),
+            )
+        except Exception:
+            return None
+
+    def _toggle_autoplay(self) -> None:
+        if self.autoplayer is None:
+            return
+        self.autoplayer.set_enabled(not self.autoplayer.enabled, reason="Overlay toggle")
+
+    def _toggle_dry_run(self) -> None:
+        if self.autoplayer is None:
+            return
+        self.autoplayer.set_dry_run(self.dryrun_var.get())
+
+    def _preview_targets(self) -> None:
+        if self.autoplayer is None:
+            return
+        ok, msg = self.autoplayer.save_calibration_preview()
+        self._append_log(f"[Calibrate] {msg}" if ok else f"[Calibrate ERROR] {msg}")
+
+    def _refresh_autoplay_ui(self) -> None:
+        if self.autoplayer is None:
+            self.btn_autoplay.configure(state="disabled")
+            return
+        if self.autoplayer.enabled:
+            lbl = "AUTOPLAY: DRY-RUN [F8]" if self.autoplayer.dry_run else "AUTOPLAY: ON [F8]"
+            bg = "#9e6a03" if self.autoplayer.dry_run else "#238636"
+            self.btn_autoplay.configure(text=lbl, bg=bg, fg="white", activebackground=bg, activeforeground="white")
+        else:
+            self.btn_autoplay.configure(
+                text="AUTOPLAY: OFF [F8]",
+                bg="#21262d",
+                fg="#8b949e",
+                activebackground="#30363d",
+                activeforeground="white",
+            )
 
     # ------------------------------------------------------------------
     # Window interactions
@@ -865,6 +973,8 @@ class AdvisorOverlay(tk.Tk):
             self.engine.reask_now()
 
     def _on_close(self) -> None:
+        if self.autoplayer is not None:
+            self.autoplayer.stop()
         self.engine.close()
         self.destroy()
 
@@ -921,6 +1031,9 @@ class AdvisorOverlay(tk.Tk):
         elif etype == "event_view":
             self._current_event = msg.get("event")
             self._render_event_cards()
+
+        elif etype == "autoplay_state":
+            self._refresh_autoplay_ui()
 
         elif etype == "log":
             self._append_log(str(msg.get("message") or ""))

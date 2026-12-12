@@ -20,6 +20,15 @@ Or run in terminal-only mode:
 python main.py --cli
 ```
 
+## Experimental UI Autoplay
+
+Sweepy Advisor includes an optional local UI auto-clicker driven directly by Sweepy's Frida-synced decisions (OFF by default):
+
+1. Open your game and click **Preview Targets** in the overlay (or run `python main.py --preview-targets`) to generate `calibration_preview.png` and verify the click dots align with your game window.
+2. Move the Sweepy Advisor overlay off the left game pane (for example, over the right-hand Log panel).
+3. Test with **Dry-Run (log only)** checked first, then toggle **AUTOPLAY: ON [F8]** (or press **F8** anytime to pause/resume, or move your mouse to the top-left corner `(0, 0)` for an instant emergency stop).
+4. Autoplay automatically pauses on manual screens (`CAREER COMPLETE`, `BUY SKILLS`, `EVOLVE SKILLS`, `PLAY MINIGAME`, `ALARM CLOCK`, or if a voluntary race isn't matched via OCR).
+
 ## Notes
 
 - Your API key is stored locally in `config.json` (or via `SWEEPY_API_KEY` / `--api-key`). You can also click **⚙ KEY -> Get Free Key** in the overlay to request one automatically.

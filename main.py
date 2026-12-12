@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import Any, Sequence
 
+from advisor.autoplay import AutoPlayer
 from advisor.config import AdvisorConfig, normalize_model_mode, normalize_parent_config
 from advisor.formatter import Advice
 from advisor.frida_hook import FridaInterceptor
@@ -30,15 +31,21 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--parent-preset", type=str, default=None, help="Parent Farmer race schedule preset slug")
     parser.add_argument("--parent-config", type=str, default=None, help="Path to Parent Farmer config JSON")
     parser.add_argument("--burn-clocks", action="store_true", help="Advise using alarm clocks to aim for 1st place")
+    parser.add_argument("--autoplay", action="store_true", help="Start with experimental UI Autoplay enabled (F8 toggles)")
+    parser.add_argument("--dry-run", action="store_true", help="Autoplay logs target coordinates without clicking")
+    parser.add_argument("--preview-targets", action="store_true", help="Capture game window with click targets and exit")
     parser.add_argument("--cli", action="store_true", help="Run in terminal-only mode without the Tkinter overlay")
     parser.add_argument("--config", type=str, default=None, help="Custom path for config.json")
     return parser
 
 
-def _run_cli_mode(config: AdvisorConfig, mdb: MasterDB) -> int:
+def _run_cli_mode(config: AdvisorConfig, mdb: MasterDB, *, start_autoplay: bool = False) -> int:
     stop_ev = threading.Event()
+    autoplayer_ref: list[AutoPlayer] = []
 
     def _on_event(ev: dict[str, Any]) -> None:
+        if autoplayer_ref:
+            autoplayer_ref[0].on_engine_event(ev)
         etype = ev.get("type")
         if etype == "frida_status":
             print(f"[Frida] {ev.get('status')}: {ev.get('detail')}", flush=True)
@@ -62,6 +69,14 @@ def _run_cli_mode(config: AdvisorConfig, mdb: MasterDB) -> int:
         elif etype == "log":
             print(f"[Log] {ev.get('message')}", flush=True)
 
+    autoplayer = AutoPlayer(
+        config,
+        on_log=lambda msg: print(msg, flush=True),
+    )
+    if start_autoplay:
+        autoplayer.set_enabled(True, reason="--autoplay CLI flag")
+    autoplayer_ref.append(autoplayer)
+
     engine = AdvisorEngine(config, mdb, _on_event)
     hook = FridaInterceptor(
         config.data["process_name"],
@@ -78,28 +93,43 @@ def _run_cli_mode(config: AdvisorConfig, mdb: MasterDB) -> int:
 
     engine.check_brain_async()
     hook.start()
-    print("Sweepy Advisor running in CLI mode. Press Ctrl+C to stop.", flush=True)
+    print("Sweepy Advisor running in CLI mode (F8 toggles Autoplay). Press Ctrl+C to stop.", flush=True)
     try:
         while not stop_ev.is_set():
             time.sleep(0.25)
     finally:
+        autoplayer.stop()
         hook.stop()
         engine.close()
     return 0
 
 
-def _run_overlay_mode(config: AdvisorConfig, mdb: MasterDB) -> int:
+def _run_overlay_mode(config: AdvisorConfig, mdb: MasterDB, *, start_autoplay: bool = False) -> int:
     from advisor.overlay import AdvisorOverlay
 
     overlay_ref: list[AdvisorOverlay] = []
+    autoplayer_ref: list[AutoPlayer] = []
 
     def _dispatch(ev: dict[str, Any]) -> None:
+        if autoplayer_ref:
+            autoplayer_ref[0].on_engine_event(ev)
         if overlay_ref:
             overlay_ref[0].push_event(ev)
 
+    autoplayer = AutoPlayer(
+        config,
+        on_log=lambda msg: _dispatch({"type": "log", "message": msg}),
+        on_state_change=lambda _en, _reason: _dispatch({"type": "autoplay_state"}),
+        get_overlay_rect=lambda: overlay_ref[0].get_screen_rect() if overlay_ref else None,
+    )
+    autoplayer_ref.append(autoplayer)
+
     engine = AdvisorEngine(config, mdb, _dispatch)
-    overlay = AdvisorOverlay(config, engine)
+    overlay = AdvisorOverlay(config, engine, autoplayer=autoplayer)
     overlay_ref.append(overlay)
+
+    if start_autoplay:
+        autoplayer.set_enabled(True, reason="--autoplay flag")
 
     hook = FridaInterceptor(
         config.data["process_name"],
@@ -112,6 +142,7 @@ def _run_overlay_mode(config: AdvisorConfig, mdb: MasterDB) -> int:
     try:
         overlay.mainloop()
     finally:
+        autoplayer.stop()
         hook.stop()
         engine.close()
     return 0
@@ -131,6 +162,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         patch["mdb_path"] = args.mdb
     if args.burn_clocks:
         patch["burn_clocks"] = True
+    if args.dry_run:
+        patch["autoplay_dry_run"] = True
     if args.mode:
         patch["mode"] = normalize_model_mode(args.mode)
     if args.parent_config or args.parent_preset:
@@ -154,10 +187,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     if patch:
         config.update(**patch)
 
+    if args.preview_targets:
+        ap = AutoPlayer(config)
+        ok, msg = ap.save_calibration_preview()
+        ap.stop()
+        print(msg)
+        return 0 if ok else 1
+
     mdb = MasterDB(config.data["mdb_path"])
     if args.cli:
-        return _run_cli_mode(config, mdb)
-    return _run_overlay_mode(config, mdb)
+        return _run_cli_mode(config, mdb, start_autoplay=bool(args.autoplay))
+    return _run_overlay_mode(config, mdb, start_autoplay=bool(args.autoplay))
 
 
 if __name__ == "__main__":

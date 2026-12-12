@@ -480,6 +480,76 @@ class AdvisorTests(unittest.TestCase):
             srv.close()
             tmpdir.cleanup()
 
+    def test_play_pane_and_vision_helpers(self) -> None:
+        import numpy as np
+        from advisor.win_input import Rect, compute_play_pane
+        from advisor.vision import detect_event_choice_centers, find_green_buttons
+
+        # Portrait window stays 1:1
+        port = Rect(100, 50, 540, 960)
+        self.assertEqual(compute_play_pane(port), port)
+
+        # Landscape 1920x1080 window computes 9:16 pane inside left half
+        land = Rect(0, 0, 1920, 1080)
+        pane = compute_play_pane(land)
+        self.assertEqual(pane.h, 1080)
+        self.assertAlmostEqual(pane.w / pane.h, 9.0 / 16.0, places=2)
+        self.assertTrue(pane.x >= 0 and pane.x + pane.w <= 960)
+
+        # Synthetic green CTA button detection
+        img = np.zeros((1000, 560, 3), dtype=np.uint8)
+        img[850:910, 140:420] = (40, 210, 70)  # BGR bright Umamusume green
+        btns = find_green_buttons(img)
+        self.assertEqual(len(btns), 1)
+        self.assertAlmostEqual(btns[0][0], 0.50, delta=0.03)
+        self.assertAlmostEqual(btns[0][1], 0.88, delta=0.03)
+
+        # Synthetic 3 event choice bars
+        ev_img = np.full((1000, 560, 3), 40, dtype=np.uint8)
+        for y0 in (430, 530, 630):
+            ev_img[y0 : y0 + 60, 50:510] = (245, 245, 250)
+        centers = detect_event_choice_centers(ev_img, expected_count=3)
+        self.assertEqual(len(centers), 3)
+        self.assertAlmostEqual(centers[0][1], 0.46, delta=0.02)
+        self.assertAlmostEqual(centers[1][1], 0.56, delta=0.02)
+        self.assertAlmostEqual(centers[2][1], 0.66, delta=0.02)
+
+    def test_autoplayer_safety_and_auto_pause(self) -> None:
+        from advisor.autoplay import AutoPlayer
+        from advisor.win_input import Rect
+
+        tmpdir = tempfile.TemporaryDirectory()
+        try:
+            cfg = AdvisorConfig(Path(tmpdir.name) / "config.json")
+            cfg.update(autoplay_dry_run=True, autoplay_delay=0.05)
+            logs: list[str] = []
+            # Overlay rect covers the entire screen -> _click_norm must refuse and pause Autoplay
+            ap = AutoPlayer(
+                cfg,
+                on_log=logs.append,
+                get_overlay_rect=lambda: Rect(0, 0, 5000, 5000),
+            )
+            ap.set_enabled(True)
+            pane = Rect(0, 0, 540, 960)
+            ok = ap._click_norm(0, pane, 0.5, 0.5, "TestBtn")
+            self.assertFalse(ok)
+            self.assertFalse(ap.enabled)
+            self.assertTrue(any("covered by Sweepy overlay" in m for m in logs))
+
+            # Auto-pause on finish advice
+            ap2 = AutoPlayer(cfg, on_log=logs.append)
+            ap2.set_enabled(True)
+            ap2.on_engine_event({
+                "type": "advice",
+                "advice": Advice(category="finish", headline="CAREER COMPLETE!"),
+            })
+            time.sleep(0.25)
+            self.assertFalse(ap2.enabled)
+            ap.stop()
+            ap2.stop()
+        finally:
+            tmpdir.cleanup()
+
     def test_skips_skill_buys_when_advise_skills_disabled(self) -> None:
         srv = _MockSweepyServer()
         tmpdir = tempfile.TemporaryDirectory()
@@ -640,6 +710,76 @@ class AdvisorTests(unittest.TestCase):
             srv.close()
             tmpdir.cleanup()
 
+    def test_play_pane_and_vision_helpers(self) -> None:
+        import numpy as np
+        from advisor.win_input import Rect, compute_play_pane
+        from advisor.vision import detect_event_choice_centers, find_green_buttons
+
+        # Portrait window stays 1:1
+        port = Rect(100, 50, 540, 960)
+        self.assertEqual(compute_play_pane(port), port)
+
+        # Landscape 1920x1080 window computes 9:16 pane inside left half
+        land = Rect(0, 0, 1920, 1080)
+        pane = compute_play_pane(land)
+        self.assertEqual(pane.h, 1080)
+        self.assertAlmostEqual(pane.w / pane.h, 9.0 / 16.0, places=2)
+        self.assertTrue(pane.x >= 0 and pane.x + pane.w <= 960)
+
+        # Synthetic green CTA button detection
+        img = np.zeros((1000, 560, 3), dtype=np.uint8)
+        img[850:910, 140:420] = (40, 210, 70)  # BGR bright Umamusume green
+        btns = find_green_buttons(img)
+        self.assertEqual(len(btns), 1)
+        self.assertAlmostEqual(btns[0][0], 0.50, delta=0.03)
+        self.assertAlmostEqual(btns[0][1], 0.88, delta=0.03)
+
+        # Synthetic 3 event choice bars
+        ev_img = np.full((1000, 560, 3), 40, dtype=np.uint8)
+        for y0 in (430, 530, 630):
+            ev_img[y0 : y0 + 60, 50:510] = (245, 245, 250)
+        centers = detect_event_choice_centers(ev_img, expected_count=3)
+        self.assertEqual(len(centers), 3)
+        self.assertAlmostEqual(centers[0][1], 0.46, delta=0.02)
+        self.assertAlmostEqual(centers[1][1], 0.56, delta=0.02)
+        self.assertAlmostEqual(centers[2][1], 0.66, delta=0.02)
+
+    def test_autoplayer_safety_and_auto_pause(self) -> None:
+        from advisor.autoplay import AutoPlayer
+        from advisor.win_input import Rect
+
+        tmpdir = tempfile.TemporaryDirectory()
+        try:
+            cfg = AdvisorConfig(Path(tmpdir.name) / "config.json")
+            cfg.update(autoplay_dry_run=True, autoplay_delay=0.05)
+            logs: list[str] = []
+            # Overlay rect covers the entire screen -> _click_norm must refuse and pause Autoplay
+            ap = AutoPlayer(
+                cfg,
+                on_log=logs.append,
+                get_overlay_rect=lambda: Rect(0, 0, 5000, 5000),
+            )
+            ap.set_enabled(True)
+            pane = Rect(0, 0, 540, 960)
+            ok = ap._click_norm(0, pane, 0.5, 0.5, "TestBtn")
+            self.assertFalse(ok)
+            self.assertFalse(ap.enabled)
+            self.assertTrue(any("covered by Sweepy overlay" in m for m in logs))
+
+            # Auto-pause on finish advice
+            ap2 = AutoPlayer(cfg, on_log=logs.append)
+            ap2.set_enabled(True)
+            ap2.on_engine_event({
+                "type": "advice",
+                "advice": Advice(category="finish", headline="CAREER COMPLETE!"),
+            })
+            time.sleep(0.25)
+            self.assertFalse(ap2.enabled)
+            ap.stop()
+            ap2.stop()
+        finally:
+            tmpdir.cleanup()
+
     def test_parent_farmer_options_and_gm_nested_race_reward(self) -> None:
         srv = _MockSweepyServer()
         tmpdir = tempfile.TemporaryDirectory()
@@ -734,6 +874,76 @@ class AdvisorTests(unittest.TestCase):
             engine.close()
         finally:
             srv.close()
+            tmpdir.cleanup()
+
+    def test_play_pane_and_vision_helpers(self) -> None:
+        import numpy as np
+        from advisor.win_input import Rect, compute_play_pane
+        from advisor.vision import detect_event_choice_centers, find_green_buttons
+
+        # Portrait window stays 1:1
+        port = Rect(100, 50, 540, 960)
+        self.assertEqual(compute_play_pane(port), port)
+
+        # Landscape 1920x1080 window computes 9:16 pane inside left half
+        land = Rect(0, 0, 1920, 1080)
+        pane = compute_play_pane(land)
+        self.assertEqual(pane.h, 1080)
+        self.assertAlmostEqual(pane.w / pane.h, 9.0 / 16.0, places=2)
+        self.assertTrue(pane.x >= 0 and pane.x + pane.w <= 960)
+
+        # Synthetic green CTA button detection
+        img = np.zeros((1000, 560, 3), dtype=np.uint8)
+        img[850:910, 140:420] = (40, 210, 70)  # BGR bright Umamusume green
+        btns = find_green_buttons(img)
+        self.assertEqual(len(btns), 1)
+        self.assertAlmostEqual(btns[0][0], 0.50, delta=0.03)
+        self.assertAlmostEqual(btns[0][1], 0.88, delta=0.03)
+
+        # Synthetic 3 event choice bars
+        ev_img = np.full((1000, 560, 3), 40, dtype=np.uint8)
+        for y0 in (430, 530, 630):
+            ev_img[y0 : y0 + 60, 50:510] = (245, 245, 250)
+        centers = detect_event_choice_centers(ev_img, expected_count=3)
+        self.assertEqual(len(centers), 3)
+        self.assertAlmostEqual(centers[0][1], 0.46, delta=0.02)
+        self.assertAlmostEqual(centers[1][1], 0.56, delta=0.02)
+        self.assertAlmostEqual(centers[2][1], 0.66, delta=0.02)
+
+    def test_autoplayer_safety_and_auto_pause(self) -> None:
+        from advisor.autoplay import AutoPlayer
+        from advisor.win_input import Rect
+
+        tmpdir = tempfile.TemporaryDirectory()
+        try:
+            cfg = AdvisorConfig(Path(tmpdir.name) / "config.json")
+            cfg.update(autoplay_dry_run=True, autoplay_delay=0.05)
+            logs: list[str] = []
+            # Overlay rect covers the entire screen -> _click_norm must refuse and pause Autoplay
+            ap = AutoPlayer(
+                cfg,
+                on_log=logs.append,
+                get_overlay_rect=lambda: Rect(0, 0, 5000, 5000),
+            )
+            ap.set_enabled(True)
+            pane = Rect(0, 0, 540, 960)
+            ok = ap._click_norm(0, pane, 0.5, 0.5, "TestBtn")
+            self.assertFalse(ok)
+            self.assertFalse(ap.enabled)
+            self.assertTrue(any("covered by Sweepy overlay" in m for m in logs))
+
+            # Auto-pause on finish advice
+            ap2 = AutoPlayer(cfg, on_log=logs.append)
+            ap2.set_enabled(True)
+            ap2.on_engine_event({
+                "type": "advice",
+                "advice": Advice(category="finish", headline="CAREER COMPLETE!"),
+            })
+            time.sleep(0.25)
+            self.assertFalse(ap2.enabled)
+            ap.stop()
+            ap2.stop()
+        finally:
             tmpdir.cleanup()
 
 
