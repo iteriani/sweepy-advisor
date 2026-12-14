@@ -340,9 +340,13 @@ EXPERT STRATEGY & USER PRIORITIES (HIGHEST PRIORITY FIRST):
      * We ARE willing to accept a 50/50 shard roll (or take a strong Blue burst in Finals T73-T77) when a non-Red training has HUGE stats (e.g., +30+ more stats/SP than the Red option)!
      * Especially in Finals prep (T73-T77), T78 Red's bonus over a good T77 Blue/Yellow burst is only ~45 stats + 39 SP — NEVER throw away a monster +60 stat / +25 SP rainbow just to avoid a 50/50 or force Red on T78!
    - Check `other_command_shards` too (Rest/Outing/Race can also carry a needed Red or double fragment!).
-3. WISDOM ORDER, LEVEL MILESTONES & BURST EXECUTION:
+3. WISDOM ORDER, LEVEL BALANCING & BURST EXECUTION:
    - First Wisdom of Year 1 should ALWAYS be BLUE (Hint Rate Up +20% speeds early bonds; After-Training Event Up +20 boosts Ancestors procs).
-   - Level milestones: hit 1/1/1 by End of Year 1 (T24, Lv1 Red adds +20 base SP to Grow Up Race), 2/2/2 by End of Year 2 (T48), and 3/3/3 MINIMUM by End of Year 3 (T72, required for full SWBC rewards + Firm Course Menace after Finals).
+   - GODDESS LEVEL BALANCING (`gm_pyramid.milestone_target`, `gm_pyramid.lagging_colors`) — CRITICAL!!
+     * Training Bonus has diminishing returns per color (Lv1 +5%, Lv2 +3%, Lv3 +3%, Lv4 +2%, Lv5 +2%) AND End-of-Year race rewards + Firm Course Menace require **1/1/1 by T24**, **2/2/2 by T48**, and **3/3/3 MINIMUM by T72**!
+     * DO NOT mindlessly stack MORE of an over-leveled color (especially Red!) just because Slots 1-2 happen to be Red!
+     * Outside Red-anchor prep (T43-47, T67-71, T73-77), if `lagging_colors` is non-empty (e.g. `Red=3, Blue=1, Yellow=1` -> lagging `["Blue", "Yellow"]`), actively use **`A Change of Pace with the Goddesses`** and Slot 1 / Slot 5 choices to **STEER TOWARD `lagging_colors` (Blue/Yellow)** — flipping a pyramid away from an already-high Red (Lv2+ in Y1, Lv3+ in Y2) toward a lagging Blue/Yellow is GOOD, NOT a "messy split"!
+     * Even for Red bursts: you only need Red Lv1 in Y1, Red Lv2 by T48, Red Lv3 by T72 (and optional Red Lv4 before Finals for Wisdom of the Sun). Never reach `Red 4 / Blue 1 / Yellow 1` while ignoring Blue/Yellow milestones!
    - Level 4 Gold Skills (awarded BEFORE Finals — T78 Red does NOT count toward Lv4): Red Lv4 = Wisdom of the Sun (mid-leg, strong), Yellow Lv4 = Wisdom of the Land (final-leg, strong), Blue Lv4 = Wisdom of the Ocean (early accel, usually weaker; 3/3/5 maxes raw SP while 4/3/4 or 3/4/4 secure better gold).
    - BLUE BURST: Every card on that facility gives a hint + bond + 20 SP (25 SP on Wit) AND GUARANTEES Ancestors post-training event if Ancestors is present! Huge value on 3-4+ stacked cards or with Ancestors.
    - YELLOW BURST: Weakest burst (forces all cards to rainbow). Best popped on a sub-training with 0-1 matching cards to catch up lagging stats, NOT on an already-rainbowing facility. Don't stall Yellow and block your next Wisdom chain!
@@ -429,6 +433,18 @@ def next_red_anchor(turn: int) -> tuple[int, int]:
         if t <= anchor:
             return anchor, anchor - t
     return 78, 0
+
+
+def goddess_milestone_info(turn: int, levels: dict[str, int]) -> tuple[str, list[str]]:
+    t = int(turn or 0)
+    if t <= 24:
+        target, deadline = 1, 24
+    elif t <= 48:
+        target, deadline = 2, 48
+    else:
+        target, deadline = 3, 72
+    lagging = [col for col in ("Blue", "Yellow", "Red") if int(levels.get(col, 0)) < target]
+    return f"{target}/{target}/{target} by T{deadline}", lagging
 
 
 def turns_until_summer(turn: int) -> int | None:
@@ -1522,7 +1538,8 @@ class SecondBrain:
             "- Choose \"sweepy\" if Sweepy's statistical/EV value line is stronger or the difference is minor "
             "(including when Sweepy recovers energy via Outing/Rest right before Summer on T35-36 or T59-60!).\n"
             "- Choose \"second_brain\" if your pick fixes a real Grand Masters strategic error (Red burst anchor timing, "
-            "fragment locking, Senior NY SP, Extra Training +5 energy, Wisdom milestone, Ancestors rainbow/passion, "
+            "balancing lagging Goddess colors toward 1/1/1->2/2/2->3/3/3 instead of over-stacking an already-high color, "
+            "Senior NY SP, Extra Training +5 energy, Ancestors rainbow/passion, "
             "pre-Summer energy prep on T35-36/T59-60, taking a strong <=10-12% fail training outside pre-Summer, or energy/event trap).\n"
             'Reply ONLY with JSON: {"winner": "sweepy" or "second_brain", "reason": "Short 1-sentence justification (max 95 chars)"}'
         )
@@ -2167,8 +2184,11 @@ class SecondBrain:
         if pyramid:
             cmd_shards = pyramid.get("command_shards") or {}
             other_shards = _extract_other_command_shards(cmd_shards)
+            ms_target, lagging_cols = goddess_milestone_info(turn, pyramid["levels"])
             gm_pyr_ctx: dict[str, Any] = {
                 "goddess_levels": pyramid["levels"],
+                "milestone_target": ms_target,
+                "lagging_colors": lagging_cols,
                 "active_goddess": pyramid["active_goddess"],
                 "ready_burst": pyramid["ready_burst"],
                 "projected_burst": pyramid["projected_burst"],
@@ -2269,8 +2289,11 @@ class SecondBrain:
         }
         if pyramid:
             other_shards = _extract_other_command_shards(cmd_shards)
+            ms_target, lagging_cols = goddess_milestone_info(turn, pyramid["levels"])
             gm_pyr_ctx: dict[str, Any] = {
                 "goddess_levels": pyramid["levels"],
+                "milestone_target": ms_target,
+                "lagging_colors": lagging_cols,
                 "active_goddess": pyramid["active_goddess"],
                 "ready_burst": pyramid["ready_burst"],
                 "projected_burst": pyramid["projected_burst"],
