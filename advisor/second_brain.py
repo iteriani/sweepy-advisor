@@ -356,8 +356,11 @@ EXPERT STRATEGY & USER PRIORITIES (HIGHEST PRIORITY FIRST):
      * >20-25% fail: generally Rest / Outing / Wit unless it's an insane jackpot.
    - Before Ancestors dates unlock: rest below ~45% energy (if no good <=10% training), or 1 turn early around <=60% if Rest shows a double fragment (`double: true`).
    - Once Ancestors dates unlock: prefer Ancestors dates ("outing") + Wit clicks over Rest (only 1-2 Rests per run).
+   - PRE-SUMMER ENERGY PREP (`turns_until_summer in (1, 2)`, i.e. T35-T36 before First Summer T37-40 & T59-T60 before Second Summer T61-64):
+     * Cannot use Ancestors dates during Summer, and resting in Summer wastes Lv5 facility turns!
+     * Aim to enter Summer (T37 / T61) at >=75-80+ energy (unless a ready Red Burst will refill +50 energy on Summer T1).
+     * Especially on T36 / T60 (`turns_until_summer == 1`): if energy is <70 (and no Red Burst is ready), STRONGLY prefer Ancestors Date (`outing`), Rest, or Wit over energy-draining trainings (even a good <=10% fail training!) so you enter Summer healthy with 0% fail on Lv5 rainbows!
    - Save Ancestors Date #2 (Godolphin, heals ALL negative statuses) until after Date #1 (Darley, +45 energy/+24 SP) & Date #3 (Byerley, +32 energy/+4 max energy) unless curing an active debuff.
-   - Cannot date during Summer (T37-40, T61-64) — keep energy healthy going into Summer!
    - ANCESTORS & PURE PASSION (`ancestors_facility`, `ancestors_passion_active`, `has_ancestors`):
      * Every Ancestors rainbow click grants an **extra fragment token**, massively accelerating Wisdom bursts!
      * When `ancestors_passion_active == false`: clicking `ancestors_facility` (`has_ancestors: true`) is a major priority on mediocre/dead turns specifically to proc Pure Passion (+1 chosen color fragment + 2-5 turns of Ancestors rainbowing on any facility for extra tokens!).
@@ -426,6 +429,21 @@ def next_red_anchor(turn: int) -> tuple[int, int]:
         if t <= anchor:
             return anchor, anchor - t
     return 78, 0
+
+
+def turns_until_summer(turn: int) -> int | None:
+    t = int(turn or 0)
+    if t <= 0:
+        return None
+    if t < 37:
+        return 37 - t
+    if 37 <= t <= 40:
+        return 0
+    if t < 61:
+        return 61 - t
+    if 61 <= t <= 64:
+        return 0
+    return None
 
 
 def parse_gm_pyramid(state: dict[str, Any]) -> dict[str, Any]:
@@ -943,6 +961,8 @@ class SecondBrain:
 
         if (37 <= turn <= 40) or (61 <= turn <= 64):
             tags.append("summer")
+        elif turn in (35, 36, 59, 60):
+            tags.append("pre_summer")
         if turn == 49:
             tags.append("senior_new_year")
         if vital <= 45:
@@ -1499,10 +1519,11 @@ class SecondBrain:
             f"- SWEEPY's independent pick (RL neural search): {sw_label} — \"{sweepy_advice.subline or sweepy_advice.headline}\""
             f"{hold_note}\n\n"
             "Compare BOTH moves critically:\n"
-            "- Choose \"sweepy\" if Sweepy's statistical/EV value line is stronger or the difference is minor.\n"
+            "- Choose \"sweepy\" if Sweepy's statistical/EV value line is stronger or the difference is minor "
+            "(including when Sweepy recovers energy via Outing/Rest right before Summer on T35-36 or T59-60!).\n"
             "- Choose \"second_brain\" if your pick fixes a real Grand Masters strategic error (Red burst anchor timing, "
             "fragment locking, Senior NY SP, Extra Training +5 energy, Wisdom milestone, Ancestors rainbow/passion, "
-            "taking a strong <=10-12% fail training over an overly cautious Rest/Outing, or energy/event trap).\n"
+            "pre-Summer energy prep on T35-36/T59-60, taking a strong <=10-12% fail training outside pre-Summer, or energy/event trap).\n"
             'Reply ONLY with JSON: {"winner": "sweepy" or "second_brain", "reason": "Short 1-sentence justification (max 95 chars)"}'
         )
 
@@ -2124,6 +2145,7 @@ class SecondBrain:
             "turn": turn,
             "next_red_anchor_turn": anchor,
             "turns_until_red_anchor": turns_to_anchor,
+            "turns_until_summer": turns_until_summer(turn),
             "energy": f"{chara.get('vital', 0)}/{chara.get('max_vital', 100)}",
             "mood": int(chara.get("motivation") or 3),
             "sp": int(chara.get("skill_point") or 0),
@@ -2231,6 +2253,7 @@ class SecondBrain:
             "turn": turn,
             "next_red_anchor_turn": anchor,
             "turns_until_red_anchor": turns_to_anchor,
+            "turns_until_summer": turns_until_summer(turn),
             "energy": f"{chara.get('vital', 0)}/{chara.get('max_vital', 100)}",
             "mood": int(chara.get("motivation") or 3),
             "sp": int(chara.get("skill_point") or 0),
