@@ -18,7 +18,7 @@ from advisor.mdb import MasterDB
 from advisor.outcomes import OutcomeTracker
 from advisor.parent_catalog import ParentCatalog
 from advisor.race_binary import decode_player_rank
-from advisor.second_brain import SecondBrain
+from advisor.second_brain import SecondBrain, classify_command_action, parse_gm_pyramid
 from advisor.skill_shop import terminal_skill_bundle
 from advisor.stripper import strip_career_state
 
@@ -205,6 +205,7 @@ class AdvisorEngine:
         self._pending_settled_races: list[dict[str, int]] = []
         self._last_command: dict[str, Any] | None = None
         self._last_req_command_id: int = 0
+        self._pending_choice_slot: int | None = None
         self._pending_skill_buy_req: bool = False
         self._active_single_choice: tuple[int, int] | None = None  # (event_id, story_id)
         self._rejected_skills: list[int] = []
@@ -330,11 +331,12 @@ class AdvisorEngine:
             self._last_command = None
             self._rejected_skills.clear()
             self._rejected_turn = 0
+            state_snap = dict(self._state)
             if self._active_cancel is not None:
                 self._active_cancel.set()
 
         def _worker() -> None:
-            self.second_brain.reset_session()
+            self.second_brain.reset_session(final_state=state_snap, mdb=self.mdb)
             if brain is not None and vid_hash and scen in SUPPORTED_SCENARIOS:
                 try:
                     brain.close_career(vid_hash, scenario_id=scen)
@@ -370,9 +372,10 @@ class AdvisorEngine:
                 self._active_cancel.set()
             brain = self._brain
             self._brain = None
+            state_snap = dict(self._state)
         if brain is not None:
             brain.close()
-        self.second_brain.close()
+        self.second_brain.close(final_state=state_snap, mdb=self.mdb)
 
     # ------------------------------------------------------------------
     # Live packet ingestion (called from Frida thread)
@@ -396,7 +399,9 @@ class AdvisorEngine:
 
         if "choice_number" in payload:
             try:
-                self.outcomes.on_choice_request(int(payload["choice_number"]))
+                cnum = int(payload["choice_number"])
+                self.outcomes.on_choice_request(cnum)
+                self._pending_choice_slot = cnum
             except (TypeError, ValueError):
                 pass
 
@@ -468,11 +473,23 @@ class AdvisorEngine:
             if new_sm_cid > 0:
                 self._active_sm_cid = new_sm_cid
 
+        # Snapshot pre-merge metrics & active goddess for execution delta logging
+        prev_state_snap = {"chara_info": dict(prev_chara)} if prev_chara else {}
+        prev_active_goddess = (
+            parse_gm_pyramid(self._state).get("active_goddess")
+            if isinstance(self._state.get("venus_data_set"), dict)
+            else None
+        )
+
         # Track last_command BEFORE overwriting home_info
         cmd_res = update.get("command_result")
+        exec_cmd_id = 0
+        exec_cmd_result_state: int | None = None
         if isinstance(cmd_res, dict) and isinstance(self._state.get("chara_info"), dict):
             pre_turn = int(self._state["chara_info"].get("turn") or 1)
             eff_cmd_id = int(cmd_res.get("command_id") or self._last_req_command_id or 0)
+            exec_cmd_id = eff_cmd_id
+            exec_cmd_result_state = int(cmd_res.get("result_state") or 0)
             partners: list[int] = []
             cmd_array = (
                 (self._state.get("home_info") or {}).get("command_info_array")
@@ -488,7 +505,7 @@ class AdvisorEngine:
                 self._last_command = {
                     "turn": pre_turn,
                     "command_id": eff_cmd_id,
-                    "result_state": int(cmd_res.get("result_state") or 0),
+                    "result_state": exec_cmd_result_state,
                     "partners": partners,
                 }
             self._last_req_command_id = 0
@@ -621,12 +638,48 @@ class AdvisorEngine:
         # Emit telemetry update for UI
         self._emit_telemetry_locked()
 
+        # Log actual player executions & deltas for post-run Sweepy vs 2nd Brain analysis
+        new_active_goddess = (
+            parse_gm_pyramid(self._state).get("active_goddess")
+            if isinstance(self._state.get("venus_data_set"), dict)
+            else None
+        )
+        if exec_cmd_id > 0:
+            self._pending_choice_slot = None
+            self.second_brain.record_execution(
+                classify_command_action(exec_cmd_id),
+                self._state,
+                result_state=exec_cmd_result_state,
+                before_state=prev_state_snap,
+            )
+        elif self._pending_choice_slot is not None and not is_skill_buy_resp and not has_wrapper:
+            chosen = self._pending_choice_slot
+            self._pending_choice_slot = None
+            self.second_brain.record_execution(
+                {"kind": "event", "choice_slot": chosen},
+                self._state,
+                before_state=prev_state_snap,
+            )
+        elif not has_wrapper and prev_active_goddess is None and new_active_goddess is not None:
+            self.second_brain.record_execution(
+                {"kind": "wisdom", "goddess": new_active_goddess},
+                self._state,
+                before_state=prev_state_snap,
+            )
+
         # Mid-race rank prediction / race end handling
         cur_turn = int(chara.get("turn") or 0)
         sm_cid = int(chara.get("single_mode_chara_id") or 0)
 
         if isinstance(inc_rsi, dict) and inc_rsi.get("program_id"):
-            self._in_race_pid = int(inc_rsi["program_id"])
+            new_pid = int(inc_rsi["program_id"])
+            if not was_in_race and new_pid > 0:
+                self.second_brain.record_execution(
+                    {"kind": "race", "program_id": new_pid},
+                    self._state,
+                    before_state=prev_state_snap,
+                )
+            self._in_race_pid = new_pid
             self._in_race_turn = cur_turn or self._in_race_turn
 
         if isinstance(inc_scen, str) and inc_scen.strip():
@@ -666,6 +719,18 @@ class AdvisorEngine:
 
         if isinstance(inc_reward, dict) and inc_reward.get("result_rank") is not None:
             self._in_race_rank = int(inc_reward["result_rank"])
+            adv_race = self._last_advised_race or {}
+            race_info = self.mdb.race_info(self._in_race_pid) if self._in_race_pid > 0 else {}
+            race_name = str((race_info or {}).get("name") or (f"Program {self._in_race_pid}" if self._in_race_pid > 0 else "GM Race"))
+            self.second_brain.record_race_result(
+                turn=self._in_race_turn or cur_turn,
+                program_id=self._in_race_pid,
+                race_name=race_name,
+                result_rank=self._in_race_rank,
+                state=self._state,
+                target_rank=adv_race.get("target_rank"),
+                mandatory=bool(adv_race.get("mandatory", False)),
+            )
             self._set_advice_locked(
                 Advice(
                     category="race",
@@ -675,6 +740,9 @@ class AdvisorEngine:
                 )
             )
             return
+
+        if isinstance(data_block.get("single_mode_finish_common"), dict):
+            self.second_brain.record_run_summary(self._state, self.mdb, completed=True)
 
         # Ignore manual skill purchases (still merged above so SP telemetry updates)
         if is_skill_buy_resp:
@@ -696,8 +764,9 @@ class AdvisorEngine:
             pass
 
     def _reset_career_locked(self) -> None:
-        self.second_brain.reset_session()
+        self.second_brain.reset_session(final_state=dict(self._state), mdb=self.mdb)
         self._state.clear()
+        self._pending_choice_slot = None
         self._pending_drained_stories.clear()
         self._pending_settled_races.clear()
         self._last_command = None
@@ -1048,6 +1117,7 @@ class AdvisorEngine:
                         )
                     with self._lock:
                         if not _is_stale():
+                            self.second_brain.record_run_summary(state_snapshot, self.mdb, completed=True)
                             self._set_advice_locked(adv)
                             self._emit("log", message=f"T{turn}: Career complete")
                     return

@@ -500,9 +500,105 @@ def parse_gm_pyramid(state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_NON_TRAINING_CMD_NAMES: dict[int, str] = {
+    301: "outing",
+    302: "outing",
+    303: "outing",
+    304: "outing",
+    305: "outing",
+    401: "race",
+    701: "rest",
+    801: "infirmary",
+    901: "summer_rest",
+}
+
+
+def classify_command_action(command_id: int) -> dict[str, Any]:
+    cid = int(command_id or 0)
+    fac_map = {
+        101: "speed", 601: "speed",
+        105: "stamina", 602: "stamina",
+        102: "power", 603: "power",
+        103: "guts", 604: "guts",
+        106: "wiz", 605: "wiz",
+    }
+    if cid in fac_map:
+        return {"kind": "training", "command_id": cid, "facility": fac_map[cid]}
+    if cid in (701, 901):
+        return {"kind": "rest", "command_id": cid}
+    if cid in (301, 302, 303, 304, 305):
+        return {"kind": "outing", "command_id": cid}
+    if cid == 801:
+        return {"kind": "infirmary", "command_id": cid}
+    if cid == 401:
+        return {"kind": "race", "command_id": cid}
+    return {"kind": "command", "command_id": cid}
+
+
+def _actions_match(actual: dict[str, Any], advised: dict[str, Any]) -> bool:
+    ak = str(actual.get("kind") or "").lower()
+    bk = str(advised.get("kind") or "").lower()
+    if not ak or not bk:
+        return False
+    if ak == "training" and bk == "training":
+        return str(actual.get("facility") or "").lower() == str(advised.get("facility") or "").lower()
+    if ak == "event" and bk == "event":
+        try:
+            return int(actual.get("choice_slot") or 0) == int(advised.get("choice_slot") or 0)
+        except (TypeError, ValueError):
+            return False
+    if ak == "race" and bk in ("race", "venus_race"):
+        ap = int(actual.get("program_id") or 0)
+        bp = int(advised.get("program_id") or 0)
+        if ap > 0 and bp > 0:
+            return ap == bp
+        return True
+    return ak == bk
+
+
+def _snapshot_chara_metrics(state: dict[str, Any]) -> dict[str, int]:
+    c = state.get("chara_info") if isinstance(state.get("chara_info"), dict) else {}
+    return {
+        "turn": int(c.get("turn") or 0),
+        "spd": int(c.get("speed") or 0),
+        "sta": int(c.get("stamina") or 0),
+        "pow": int(c.get("power") or 0),
+        "gut": int(c.get("guts") or 0),
+        "wit": int(c.get("wiz") or 0),
+        "sp": int(c.get("skill_point") or 0),
+        "vital": int(c.get("vital") or 0),
+        "mood": int(c.get("motivation") or 0),
+    }
+
+
+def _compute_metrics_delta(before: dict[str, int], after: dict[str, int]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for k in ("spd", "sta", "pow", "gut", "wit", "sp", "vital", "mood"):
+        diff = int(after.get(k, 0)) - int(before.get(k, 0))
+        if diff != 0:
+            out[k] = diff
+    return out
+
+
+def _extract_other_command_shards(command_shards: dict[int, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for cid, shard in command_shards.items():
+        name = _NON_TRAINING_CMD_NAMES.get(int(cid))
+        if name and name not in out:
+            out[name] = dict(shard)
+    return out
+
+
 def _extract_facility_table(state: dict[str, Any], command_shards: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
     stat_names = {1: "Spd", 2: "Sta", 3: "Pow", 4: "Gut", 5: "Wit"}
     cmd_map = {101: "speed", 601: "speed", 105: "stamina", 602: "stamina", 102: "power", 603: "power", 103: "guts", 604: "guts", 106: "wiz", 605: "wiz"}
+    eval_by_partner: dict[int, int] = {}
+    chara = state.get("chara_info") if isinstance(state.get("chara_info"), dict) else {}
+    for row in chara.get("evaluation_info_array") or []:
+        if isinstance(row, dict):
+            pid = int(row.get("target_id") or row.get("training_partner_id") or 0)
+            if pid > 0:
+                eval_by_partner[pid] = int(row.get("evaluation") or 0)
     rows: list[dict[str, Any]] = []
     cmd_arr = (
         (state.get("home_info") or {}).get("command_info_array")
@@ -531,8 +627,10 @@ def _extract_facility_table(state: dict[str, Any], command_shards: dict[int, dic
                 sp += v
             elif t == 10:
                 energy += v
+        partner_ids = [int(p) for p in (cmd.get("training_partner_array") or []) if not isinstance(p, bool)]
+        friendships = [eval_by_partner[p] for p in partner_ids if p in eval_by_partner]
         shard = command_shards.get(cid)
-        rows.append({
+        row_obj: dict[str, Any] = {
             "facility": cmd_map[cid],
             "command_id": cid,
             "gains": gains,
@@ -540,9 +638,13 @@ def _extract_facility_table(state: dict[str, Any], command_shards: dict[int, dic
             "sp": sp,
             "energy": energy,
             "fail_pct": int(cmd.get("failure_rate") or 0),
-            "partners": len(cmd.get("training_partner_array") or []),
+            "partners": len(partner_ids),
+            "partner_ids": partner_ids,
             "shard": shard,
-        })
+        }
+        if friendships:
+            row_obj["partner_bonds"] = friendships
+        rows.append(row_obj)
     return rows
 
 
@@ -657,6 +759,96 @@ class SecondBrain:
         self._llm_exhausted: bool = False
         self._log_dir = Path(log_dir) if log_dir is not None else (PROJECT_ROOT / "snapshots" / "second_brain_logs")
         self._run_log_path: Path | None = None
+        self._summary_written: bool = False
+        self._decision_seq: int = 0
+        self._last_decision_rec: dict[str, Any] | None = None
+        self._run_stats: dict[str, Any] = self._fresh_run_stats()
+
+    @staticmethod
+    def _fresh_run_stats() -> dict[str, Any]:
+        return {
+            "trainee": "",
+            "scenario": "",
+            "decisions_total": 0,
+            "agrees": 0,
+            "overrides_rule": 0,
+            "overrides_llm": 0,
+            "compliance": {
+                "followed_both": 0,
+                "followed_second_brain": 0,
+                "followed_sweepy": 0,
+                "human_override": 0,
+                "unreviewed": 0,
+            },
+            "tag_stats": {},  # tag -> {"total": n, "overrides": n, "human_overrides": n}
+            "anchor_red_hits": {"T48": None, "T72": None, "T78": None},
+            "bursts_activated": {"Red": 0, "Blue": 0, "Yellow": 0},
+            "races": [],
+        }
+
+    @staticmethod
+    def _compute_turn_tags(
+        sweepy_advice: Advice,
+        state: dict[str, Any],
+        turn: int,
+        scen_id: int,
+        pyramid: dict[str, Any],
+    ) -> list[str]:
+        """Tag the strategic situation on this turn so post-run analysis can design Option 1 triggers."""
+        tags: list[str] = []
+        chara = state.get("chara_info") if isinstance(state.get("chara_info"), dict) else {}
+        vital = int(chara.get("vital") or 0)
+        mood = int(chara.get("motivation") or 3)
+
+        if turn <= 24:
+            tags.append("year1")
+        elif turn <= 48:
+            tags.append("year2_classic")
+        elif turn <= 72:
+            tags.append("year3_senior")
+        else:
+            tags.append("finale")
+
+        if (37 <= turn <= 40) or (61 <= turn <= 64):
+            tags.append("summer")
+        if turn == 49:
+            tags.append("senior_new_year")
+        if vital <= 45:
+            tags.append("low_energy")
+        if mood <= 3:
+            tags.append("low_mood")
+
+        cat = sweepy_advice.category
+        if cat == "event":
+            tags.append("multi_choice_event")
+        elif cat == "race":
+            if bool((sweepy_advice.action or {}).get("mandatory")):
+                tags.append("mandatory_race")
+            else:
+                tags.append("voluntary_race")
+        elif cat == "wisdom":
+            tags.append("sweepy_pop_burst")
+        elif cat in ("rest", "outing", "infirmary"):
+            tags.append(f"sweepy_{cat}")
+        elif cat == "training":
+            tags.append("sweepy_training")
+
+        if scen_id == 5 and pyramid:
+            if turn in _RED_ANCHOR_TURNS:
+                tags.append("red_anchor_turn")
+            if (43 <= turn <= 47) or (67 <= turn <= 71) or (73 <= turn <= 77):
+                tags.append("red_prep_window")
+            if pyramid.get("ready_burst"):
+                tags.append(f"burst_ready_{str(pyramid['ready_burst']).lower()}")
+            if pyramid.get("active_goddess"):
+                tags.append(f"goddess_active_{str(pyramid['active_goddess']).lower()}")
+            next_slot = int(pyramid.get("bottom_count") or 0) + 1
+            if next_slot in (1, 5) and not pyramid.get("ready_burst"):
+                tags.append(f"slot{next_slot}_open")
+            if pyramid.get("red_locked"):
+                tags.append("red_locked")
+
+        return tags
 
     @staticmethod
     def _norm_mode(raw: Any) -> str:
@@ -699,17 +891,23 @@ class SecondBrain:
         if old_agy is not None:
             old_agy.close()
 
-    def reset_session(self) -> None:
-        """Reset persistent career LLM session & start a fresh reflection log file."""
+    def reset_session(self, *, final_state: dict[str, Any] | None = None, mdb: MasterDB | None = None) -> None:
+        """Flush summary (if a run was logged), reset persistent LLM session & rotate reflection log."""
+        if final_state is not None and mdb is not None:
+            self.record_run_summary(final_state, mdb, completed=False)
         with self._lock:
             sess = self._agy_session
             self._agy_session = None
             self._run_log_path = None
+            self._summary_written = False
+            self._decision_seq = 0
+            self._last_decision_rec = None
+            self._run_stats = self._fresh_run_stats()
         if sess is not None:
             sess.close()
 
-    def close(self) -> None:
-        self.reset_session()
+    def close(self, *, final_state: dict[str, Any] | None = None, mdb: MasterDB | None = None) -> None:
+        self.reset_session(final_state=final_state, mdb=mdb)
 
     def _get_client(self) -> Any:
         with self._lock:
@@ -753,10 +951,27 @@ class SecondBrain:
                 return f"Gemini ({self.model})"
             return self.mode
 
+    def _append_log_record(self, rec: dict[str, Any]) -> None:
+        try:
+            with self._lock:
+                if self._run_log_path is None:
+                    self._log_dir.mkdir(parents=True, exist_ok=True)
+                    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+                    self._run_log_path = self._log_dir / f"run_{ts}.jsonl"
+                path = self._run_log_path
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+
     def _log_turn(
         self,
         *,
         ctx: dict[str, Any],
+        state: dict[str, Any],
+        sweepy_advice: Advice,
+        sweepy_raw_decision: dict[str, Any],
+        turn_tags: list[str],
         source: str,
         verdict: str,
         final_advice: Advice,
@@ -766,17 +981,60 @@ class SecondBrain:
     ) -> None:
         try:
             with self._lock:
-                if self._run_log_path is None:
-                    self._log_dir.mkdir(parents=True, exist_ok=True)
-                    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
-                    self._run_log_path = self._log_dir / f"run_{ts}.jsonl"
-                path = self._run_log_path
+                self._decision_seq += 1
+                dec_id = self._decision_seq
                 eff_model = resolve_agy_model(self.model) if self.mode == "agy" else self.model
                 cur_mode = self.mode
 
+                self._run_stats["trainee"] = str(ctx.get("trainee") or self._run_stats["trainee"])
+                self._run_stats["scenario"] = str(ctx.get("scenario") or self._run_stats["scenario"])
+                self._run_stats["decisions_total"] += 1
+                if verdict == "override":
+                    if source.startswith("rule"):
+                        self._run_stats["overrides_rule"] += 1
+                    else:
+                        self._run_stats["overrides_llm"] += 1
+                else:
+                    self._run_stats["agrees"] += 1
+
+                tag_stats = self._run_stats["tag_stats"]
+                for tag in turn_tags:
+                    st = tag_stats.setdefault(tag, {"total": 0, "overrides": 0, "human_overrides": 0})
+                    st["total"] += 1
+                    if verdict == "override":
+                        st["overrides"] += 1
+
+                # Track Red anchor hit if Red is currently active on T48 / T72 / T78
+                turn = int(ctx.get("turn") or 0)
+                if turn in _RED_ANCHOR_TURNS:
+                    pyr = ctx.get("gm_pyramid") if isinstance(ctx.get("gm_pyramid"), dict) else {}
+                    key = f"T{turn}"
+                    if pyr.get("active_goddess") == "Red":
+                        self._run_stats["anchor_red_hits"][key] = True
+                    elif self._run_stats["anchor_red_hits"].get(key) is None:
+                        self._run_stats["anchor_red_hits"][key] = False
+
+                self._last_decision_rec = {
+                    "decision_id": dec_id,
+                    "turn": turn,
+                    "verdict": verdict,
+                    "turn_tags": list(turn_tags),
+                    "sweepy_action": dict(sweepy_advice.action or {}),
+                    "sweepy_headline": sweepy_advice.headline,
+                    "final_action": dict(final_advice.action or {}),
+                    "final_headline": final_advice.headline,
+                    "before_metrics": _snapshot_chara_metrics(state),
+                    "executed": False,
+                }
+
             rec: dict[str, Any] = {
+                "record_type": "decision",
+                "decision_id": dec_id,
                 "ts": datetime.now().isoformat(timespec="seconds"),
+                "turn": int(ctx.get("turn") or 0),
+                "turn_tags": list(turn_tags),
                 "context": ctx,
+                "sweepy_raw_decision": sweepy_raw_decision,
                 "second_brain": {
                     "mode": cur_mode,
                     "model": eff_model,
@@ -791,8 +1049,186 @@ class SecondBrain:
             }
             if usage:
                 rec["second_brain"]["usage"] = usage
-            with path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            self._append_log_record(rec)
+        except Exception:
+            pass
+
+    def record_execution(
+        self,
+        actual_action: dict[str, Any],
+        after_state: dict[str, Any],
+        *,
+        result_state: int | None = None,
+        before_state: dict[str, Any] | None = None,
+    ) -> None:
+        """Log what the player actually executed, whether they followed Sweepy or 2nd Brain, and the turn delta."""
+        try:
+            after_metrics = _snapshot_chara_metrics(after_state)
+            after_pyr = parse_gm_pyramid(after_state)
+            turn = after_metrics["turn"]
+
+            with self._lock:
+                # Only log executions once a run log is active (or if we have a pending decision)
+                last = self._last_decision_rec
+                if last is None and self._run_log_path is None:
+                    return
+
+                dec_id: int | None = None
+                compliance = "unreviewed"
+                before_metrics = _snapshot_chara_metrics(before_state) if isinstance(before_state, dict) else {}
+                matched_tags: list[str] = []
+
+                if last is not None and not last.get("executed"):
+                    dec_id = int(last["decision_id"])
+                    if not before_metrics:
+                        before_metrics = dict(last.get("before_metrics") or {})
+                    matched_tags = list(last.get("turn_tags") or [])
+                    sw_act = last.get("sweepy_action") or {}
+                    fn_act = last.get("final_action") or {}
+                    if last.get("verdict") == "override":
+                        if _actions_match(actual_action, fn_act):
+                            compliance = "followed_second_brain"
+                        elif _actions_match(actual_action, sw_act):
+                            compliance = "followed_sweepy"
+                        else:
+                            compliance = "human_override"
+                    else:
+                        if _actions_match(actual_action, sw_act) or _actions_match(actual_action, fn_act):
+                            compliance = "followed_both"
+                        else:
+                            compliance = "human_override"
+                    last["executed"] = True
+
+                self._run_stats["compliance"][compliance] = self._run_stats["compliance"].get(compliance, 0) + 1
+                if compliance == "human_override":
+                    for tag in matched_tags:
+                        st = self._run_stats["tag_stats"].setdefault(tag, {"total": 0, "overrides": 0, "human_overrides": 0})
+                        st["human_overrides"] += 1
+
+                if actual_action.get("kind") == "wisdom":
+                    gcol = str(actual_action.get("goddess") or after_pyr.get("active_goddess") or "")
+                    if gcol in self._run_stats["bursts_activated"]:
+                        self._run_stats["bursts_activated"][gcol] += 1
+                    if gcol == "Red" and turn in _RED_ANCHOR_TURNS:
+                        self._run_stats["anchor_red_hits"][f"T{turn}"] = True
+
+            delta = _compute_metrics_delta(before_metrics, after_metrics) if before_metrics else {}
+            rec: dict[str, Any] = {
+                "record_type": "execution",
+                "decision_id": dec_id,
+                "ts": datetime.now().isoformat(timespec="seconds"),
+                "turn": turn,
+                "actual_action": actual_action,
+                "compliance": compliance,
+                "delta": delta,
+            }
+            if result_state is not None:
+                rec["command_result_state"] = int(result_state)
+            if after_pyr:
+                rec["gm_after"] = {
+                    "active_goddess": after_pyr.get("active_goddess"),
+                    "ready_burst": after_pyr.get("ready_burst"),
+                    "bottom_count": after_pyr.get("bottom_count"),
+                    "projected_burst": after_pyr.get("projected_burst"),
+                }
+            self._append_log_record(rec)
+        except Exception:
+            pass
+
+    def record_race_result(
+        self,
+        *,
+        turn: int,
+        program_id: int,
+        race_name: str,
+        result_rank: int,
+        state: dict[str, Any],
+        target_rank: int | None = None,
+        mandatory: bool = False,
+    ) -> None:
+        """Log race finish outcome (including whether Red burst was active on T48/T72/T78)."""
+        try:
+            pyr = parse_gm_pyramid(state)
+            active_g = pyr.get("active_goddess") if pyr else None
+            red_active = active_g == "Red"
+            with self._lock:
+                if self._run_log_path is None:
+                    return
+                if turn in _RED_ANCHOR_TURNS:
+                    self._run_stats["anchor_red_hits"][f"T{turn}"] = red_active
+                entry = {
+                    "turn": int(turn),
+                    "program_id": int(program_id),
+                    "race_name": race_name,
+                    "result_rank": int(result_rank),
+                    "red_active": red_active,
+                    "active_goddess": active_g,
+                    "mandatory": bool(mandatory),
+                    "target_rank": target_rank,
+                }
+                self._run_stats["races"].append(entry)
+
+            self._append_log_record({
+                "record_type": "race_result",
+                "ts": datetime.now().isoformat(timespec="seconds"),
+                **entry,
+            })
+        except Exception:
+            pass
+
+    def record_run_summary(
+        self,
+        state: dict[str, Any],
+        mdb: MasterDB,
+        *,
+        completed: bool = True,
+    ) -> None:
+        """Write an end-of-run scorecard summarizing Sweepy vs Second Brain vs Human compliance."""
+        try:
+            with self._lock:
+                if self._run_log_path is None or self._summary_written or self._decision_seq == 0:
+                    return
+                self._summary_written = True
+                stats_snap = json.loads(json.dumps(self._run_stats))
+
+            chara = state.get("chara_info") if isinstance(state.get("chara_info"), dict) else {}
+            pyr = parse_gm_pyramid(state)
+            races = stats_snap.get("races") or []
+            wins = sum(1 for r in races if int(r.get("result_rank") or 99) == 1)
+
+            summary = {
+                "record_type": "run_summary",
+                "ts": datetime.now().isoformat(timespec="seconds"),
+                "completed": bool(completed),
+                "trainee": mdb.card_name(chara.get("card_id")) if chara.get("card_id") else stats_snap.get("trainee"),
+                "scenario": stats_snap.get("scenario"),
+                "final_turn": int(chara.get("turn") or 0),
+                "final_stats": {
+                    "spd": int(chara.get("speed") or 0),
+                    "sta": int(chara.get("stamina") or 0),
+                    "pow": int(chara.get("power") or 0),
+                    "gut": int(chara.get("guts") or 0),
+                    "wit": int(chara.get("wiz") or 0),
+                },
+                "final_sp": int(chara.get("skill_point") or 0),
+                "goddess_levels": pyr.get("levels") if pyr else {},
+                "anchor_red_hits": stats_snap["anchor_red_hits"],
+                "bursts_activated": stats_snap["bursts_activated"],
+                "races": {
+                    "total": len(races),
+                    "wins": wins,
+                    "results": races,
+                },
+                "decisions": {
+                    "total": stats_snap["decisions_total"],
+                    "agrees": stats_snap["agrees"],
+                    "overrides_rule": stats_snap["overrides_rule"],
+                    "overrides_llm": stats_snap["overrides_llm"],
+                },
+                "compliance": stats_snap["compliance"],
+                "tag_stats": stats_snap["tag_stats"],
+            }
+            self._append_log_record(summary)
         except Exception:
             pass
 
@@ -823,6 +1259,7 @@ class SecondBrain:
         turn = int(chara.get("turn") or 0)
         scen_id = int(chara.get("scenario_id") or (5 if isinstance(state.get("venus_data_set"), dict) else 3))
         pyramid = parse_gm_pyramid(state) if scen_id == 5 else {}
+        turn_tags = self._compute_turn_tags(sweepy_advice, state, turn, scen_id, pyramid)
 
         # ---- Tier 1: Deterministic high-confidence overrides ----
         rule_adv, rule_note, force_llm_hold_red = self._apply_rules(
@@ -841,6 +1278,10 @@ class SecondBrain:
         if rule_adv is not None:
             self._log_turn(
                 ctx=ctx,
+                state=state,
+                sweepy_advice=sweepy_advice,
+                sweepy_raw_decision=decision,
+                turn_tags=turn_tags,
                 source="rule",
                 verdict="override",
                 final_advice=rule_adv,
@@ -871,6 +1312,10 @@ class SecondBrain:
             if llm_adv is not None:
                 self._log_turn(
                     ctx=ctx,
+                    state=state,
+                    sweepy_advice=sweepy_advice,
+                    sweepy_raw_decision=decision,
+                    turn_tags=turn_tags,
                     source=mode,
                     verdict=str(meta.get("verdict") or "agree"),
                     final_advice=llm_adv,
@@ -882,6 +1327,10 @@ class SecondBrain:
             if llm_note and not force_llm_hold_red:
                 self._log_turn(
                     ctx=ctx,
+                    state=state,
+                    sweepy_advice=sweepy_advice,
+                    sweepy_raw_decision=decision,
+                    turn_tags=turn_tags,
                     source=f"{mode}_fallback",
                     verdict="agree",
                     final_advice=sweepy_advice,
@@ -897,6 +1346,10 @@ class SecondBrain:
                 note = f"2nd Brain Rule OVERRIDE: Hold Red burst for T{next_red_anchor(turn)[0]}"
                 self._log_turn(
                     ctx=ctx,
+                    state=state,
+                    sweepy_advice=sweepy_advice,
+                    sweepy_raw_decision=decision,
+                    turn_tags=turn_tags,
                     source="rule_fallback",
                     verdict="override",
                     final_advice=fb_adv,
@@ -908,6 +1361,10 @@ class SecondBrain:
         if mode == "rules":
             self._log_turn(
                 ctx=ctx,
+                state=state,
+                sweepy_advice=sweepy_advice,
+                sweepy_raw_decision=decision,
+                turn_tags=turn_tags,
                 source="rules",
                 verdict="agree",
                 final_advice=sweepy_advice,
@@ -1116,18 +1573,24 @@ class SecondBrain:
             },
         }
         if pyramid:
-            ctx["gm_pyramid"] = {
+            cmd_shards = pyramid.get("command_shards") or {}
+            other_shards = _extract_other_command_shards(cmd_shards)
+            gm_pyr_ctx: dict[str, Any] = {
                 "goddess_levels": pyramid["levels"],
                 "active_goddess": pyramid["active_goddess"],
                 "ready_burst": pyramid["ready_burst"],
                 "projected_burst": pyramid["projected_burst"],
                 "bottom_count": pyramid["bottom_count"],
+                "bottom_slots": {str(k): v for k, v in sorted((pyramid.get("bottom_slots") or {}).items())},
                 "slot1": pyramid["slot1"],
                 "slot5": pyramid["slot5"],
                 "counts": pyramid["counts"],
                 "red_locked": pyramid["red_locked"],
             }
-            ctx["facilities"] = _extract_facility_table(state, pyramid.get("command_shards") or {})
+            if other_shards:
+                gm_pyr_ctx["other_command_shards"] = other_shards
+            ctx["gm_pyramid"] = gm_pyr_ctx
+            ctx["facilities"] = _extract_facility_table(state, cmd_shards)
         else:
             ctx["facilities"] = _extract_facility_table(state, {})
 

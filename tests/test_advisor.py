@@ -978,9 +978,34 @@ class AdvisorTests(unittest.TestCase):
             self.assertEqual(len(log_files), 1)
             rows = [json.loads(ln) for ln in log_files[0].read_text(encoding="utf-8").splitlines() if ln.strip()]
             self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[0]["record_type"], "decision")
             self.assertEqual(rows[0]["second_brain"]["verdict"], "agree")
             self.assertEqual(rows[1]["second_brain"]["verdict"], "override")
             self.assertEqual(rows[1]["second_brain"]["usage"]["cache_read_tokens"], 450)
+
+            # Now simulate actual player execution (following 2nd Brain -> Wit), a T48 race with Red active, and end-of-run summary!
+            after_t16 = {
+                "chara_info": {"scenario_id": 5, "turn": 17, "vital": 53, "max_vital": 100, "speed": 448, "wiz": 330, "skill_point": 200},
+                "venus_data_set": {"venus_chara_info_array": [{"chara_id": 9040, "venus_level": 2}], "venus_spirit_active_effect_info_array": [{"chara_id": 9040}], "spirit_info_array": []},
+            }
+            sb.record_execution({"kind": "training", "command_id": 106, "facility": "wiz"}, after_t16, result_state=0)
+            sb.record_race_result(turn=48, program_id=163, race_name="Arima Kinen", result_rank=1, state=after_t16, target_rank=1, mandatory=True)
+            sb.record_run_summary(after_t16, mdb, completed=True)
+
+            rows_all = [json.loads(ln) for ln in log_files[0].read_text(encoding="utf-8").splitlines() if ln.strip()]
+            types = [r["record_type"] for r in rows_all]
+            self.assertEqual(types, ["decision", "decision", "execution", "race_result", "run_summary"])
+            exec_row = rows_all[2]
+            self.assertEqual(exec_row["compliance"], "followed_second_brain")
+            self.assertEqual(exec_row["delta"]["vital"], 5)
+            race_row = rows_all[3]
+            self.assertTrue(race_row["red_active"])
+            summary_row = rows_all[4]
+            self.assertEqual(summary_row["decisions"]["overrides_llm"], 1)
+            self.assertEqual(summary_row["compliance"]["followed_second_brain"], 1)
+            self.assertEqual(summary_row["anchor_red_hits"]["T48"], True)
+            self.assertEqual(summary_row["races"]["wins"], 1)
+            self.assertIn("sweepy_training", summary_row["tag_stats"])
             sb.close()
         finally:
             tmpdir.cleanup()
