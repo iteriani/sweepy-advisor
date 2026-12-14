@@ -367,12 +367,12 @@ class SecondBrain:
         *,
         mode: str = "gemini",
         api_key: str = "",
-        model: str = "gemini-3.5-flash-lite",
+        model: str = "gemini-4-hydrogen",
     ) -> None:
         self._lock = threading.RLock()
         self.mode = self._norm_mode(mode)  # "gemini" | "rules" | "off"
         self.api_key = str(api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
-        self.model = str(model or "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+        self.model = str(model or "gemini-4-hydrogen").strip() or "gemini-4-hydrogen"
         self._client: Any = None
         self._llm_exhausted: bool = False
 
@@ -393,7 +393,7 @@ class SecondBrain:
                     self._client = None
                     self._llm_exhausted = False
             if model is not None:
-                self.model = str(model or "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+                self.model = str(model or "gemini-4-hydrogen").strip() or "gemini-4-hydrogen"
                 self._llm_exhausted = False
 
     def _get_client(self) -> Any:
