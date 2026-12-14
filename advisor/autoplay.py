@@ -94,8 +94,9 @@ RUNNING_STYLE_POINTS: dict[int, tuple[float, float]] = {
 }
 
 NEUTRAL_TAP_POINT: tuple[float, float] = (0.50, 0.34)
-STRATEGY_BTN_POINT: tuple[float, float] = (0.78, 0.72)
-SEE_RESULTS_POINT: tuple[float, float] = (0.31, 0.91)
+STRATEGY_BTN_POINT: tuple[float, float] = (0.835, 0.585)
+SEE_RESULTS_POINT: tuple[float, float] = (0.39, 0.925)
+VENUS_RACE_BTN_POINT: tuple[float, float] = (0.66, 0.85)
 RACE_SKIP_POINT: tuple[float, float] = (0.94, 0.955)
 MODAL_CLOSE_LEFT: tuple[float, float] = (0.28, 0.65)
 INSIGHT_TREE_CLOSE_LEFT: tuple[float, float] = (0.28, 0.92)
@@ -104,6 +105,13 @@ RACE_DETAILS_CONFIRM: tuple[float, float] = (0.72, 0.72)
 WISDOM_ABSORB_TREE: tuple[float, float] = (0.715, 0.922)
 WISDOM_ABSORB_CONFIRM: tuple[float, float] = (0.715, 0.714)
 BOTTOM_CENTER_CTA: tuple[float, float] = (0.50, 0.91)
+
+# Grand Masters "Choose Recreation Partner" card Y centers (verified from gridded live screenshot)
+GM_OUTING_PARTNER_Y: dict[int, float] = {
+    9040: 0.145,  # Darley Arabian
+    9041: 0.255,  # Godolphin Barb
+    9042: 0.365,  # Byerley Turk
+}
 
 AUTO_PAUSE_CATEGORIES = frozenset({"finish", "skills", "evolve", "minigame", "error", "info"})
 
@@ -592,6 +600,8 @@ class AutoPlayer:
             "- If a popup/modal blocks the desired action: click 'Confirm'/'Absorb'/'OK'/'Next' if it matches the desired advice, "
             "or 'Close'/'Cancel' if we want to dismiss it and return to Home.\n"
             "- If a race is running or showing the race intro/cutscene: ALWAYS click the circular Skip Race ('>>|') button in the bottom-right corner at x=0.94, y=0.955 (do NOT return 'wait' when Skip Race is visible!).\n"
+            "- If on the Pre-Race Paddock screen showing 'View Results' (left) and 'Race' (right): ALWAYS click 'View Results' at x=0.39, y=0.925 (NEVER click 'Race'!).\n"
+            "- If on the Growth Race / WBC / SWBC / Grand Masters screen showing 'Skills' (left) and 'GR'/'Race Day' (right): click the right 'GR' button at x=0.66, y=0.85 (NEVER click 'Skills'!).\n"
             "- If we are on a cutscene/trophy/fans/inspiration/reward screen: click the green Next/Close button or neutral top-center.\n"
             "- If we need to scroll a list (e.g. Races list) to find the target item: return action='scroll_down' at x=0.50, y=0.65.\n"
             "- If a loading spinner or mid-training animation is clearly playing: return action='wait'.\n"
@@ -664,6 +674,17 @@ class AutoPlayer:
             return False
         btns = find_green_buttons(bgr, y_min=0.72, y_max=0.83)
         return any(0.06 <= b[0] <= 0.27 for b in btns)
+
+    def _is_paddock_screen(self, bgr: np.ndarray | None) -> bool:
+        """Detect Pre-Race Paddock: green 'Race' at (0.61, 0.925) + green Strategy 'Change' at (0.835, 0.585)."""
+        if bgr is None:
+            return False
+        bottom_btns = find_green_buttons(bgr, y_min=0.87, y_max=0.96, min_width_frac=0.14)
+        has_paddock_race = any(0.54 <= b[0] <= 0.70 for b in bottom_btns)
+        if not has_paddock_race:
+            return False
+        strat_btns = find_green_buttons(bgr, y_min=0.53, y_max=0.66, min_width_frac=0.10)
+        return any(0.72 <= b[0] <= 0.95 for b in strat_btns)
 
     def _run_watchdog_step(self, nudges: int, adv: Advice, gen: int, scen_id: int, turn: int) -> None:
         """
@@ -759,6 +780,12 @@ class AutoPlayer:
                         return
                 self._log(f"[Vision {v_ms}ms] Unusable response ({v_act!r}); falling back to OpenCV nudge.")
 
+        # If we're on the Pre-Race Paddock screen, ALWAYS click View Results (never green 'Race'!)
+        if self._is_paddock_screen(bgr):
+            self._trace("watchdog", nudge=nudges, mode="paddock_view_results")
+            self._click_norm(hwnd, pane, SEE_RESULTS_POINT[0], SEE_RESULTS_POINT[1], "View Results (Paddock)")
+            return
+
         # Safe OpenCV green CTA filter: exclude Home's Rest button (x < 0.26) and Skip/Quick bar (y > 0.94)
         btns = [
             b for b in find_green_buttons(bgr, y_min=0.62, y_max=0.94)
@@ -799,18 +826,22 @@ class AutoPlayer:
                 if not self._still_valid(gen):
                     return
                 bgr = grab_bgr(pane)
-                btns = find_green_buttons(bgr, y_min=0.85, y_max=0.94) if bgr is not None else []
-                centered = [b for b in btns if 0.38 <= b[0] <= 0.62]
-                right_side = [b for b in btns if b[0] > 0.62]
-                if centered:
-                    if not self._click_norm(hwnd, pane, centered[0][0], centered[0][1], "Race Lineup Start"):
-                        return
-                elif right_side:
-                    if not self._click_norm(hwnd, pane, SEE_RESULTS_POINT[0], SEE_RESULTS_POINT[1], "See Results"):
+                if self._is_paddock_screen(bgr):
+                    if not self._click_norm(hwnd, pane, SEE_RESULTS_POINT[0], SEE_RESULTS_POINT[1], "View Results"):
                         return
                 else:
-                    if not self._click_norm(hwnd, pane, RACE_SKIP_POINT[0], RACE_SKIP_POINT[1], "Skip Race (>>|)"):
-                        return
+                    btns = find_green_buttons(bgr, y_min=0.85, y_max=0.94) if bgr is not None else []
+                    centered = [b for b in btns if 0.44 <= b[0] <= 0.56]
+                    right_side = [b for b in btns if b[0] > 0.56]
+                    if centered:
+                        if not self._click_norm(hwnd, pane, centered[0][0], centered[0][1], "Race Lineup Start"):
+                            return
+                    elif right_side:
+                        if not self._click_norm(hwnd, pane, SEE_RESULTS_POINT[0], SEE_RESULTS_POINT[1], "View Results"):
+                            return
+                    else:
+                        if not self._click_norm(hwnd, pane, RACE_SKIP_POINT[0], RACE_SKIP_POINT[1], "Skip Race (>>|)"):
+                            return
                 if not self._sleep_check(1.05, gen):
                     return
             return
@@ -824,19 +855,23 @@ class AutoPlayer:
                     return
             return
 
-        # 1) Single-choice event / tap-through (also dismisses 2-choice Tutorial prompt via bottom option!)
+        # 1) Single-choice event / tap-through (also dismisses 2-choice Tutorial prompt & Paddock View Results!)
         if kind == "continue":
             for _ in range(8):
                 if not self._still_valid(gen):
                     return
                 bgr = grab_bgr(pane)
-                tut_bars = detect_event_choice_centers(bgr, 2) if bgr is not None else []
-                if len(tut_bars) == 2:
-                    if not self._click_norm(hwnd, pane, tut_bars[-1][0], tut_bars[-1][1], "Dismiss Tutorial Choice"):
+                if self._is_paddock_screen(bgr):
+                    if not self._click_norm(hwnd, pane, SEE_RESULTS_POINT[0], SEE_RESULTS_POINT[1], "View Results (Paddock)"):
                         return
                 else:
-                    if not self._click_norm(hwnd, pane, NEUTRAL_TAP_POINT[0], NEUTRAL_TAP_POINT[1], "Continue Event"):
-                        return
+                    tut_bars = detect_event_choice_centers(bgr, 2) if bgr is not None else []
+                    if len(tut_bars) == 2:
+                        if not self._click_norm(hwnd, pane, tut_bars[-1][0], tut_bars[-1][1], "Dismiss Tutorial Choice"):
+                            return
+                    else:
+                        if not self._click_norm(hwnd, pane, NEUTRAL_TAP_POINT[0], NEUTRAL_TAP_POINT[1], "Continue Event"):
+                            return
                 if not self._sleep_check(0.85, gen):
                     return
             return
@@ -905,22 +940,33 @@ class AutoPlayer:
                     self._click_norm(hwnd, pane, right[0], right[1], f"{kind.title()} Confirm")
             return
 
-        # 5) Recreation / Outing (Solo vs Pal/Group)
+        # 5) Recreation / Outing (Solo vs Pal/Group, including GM Choose Recreation Partner)
         if kind == "outing":
             if not self._dismiss_blocking_modal_if_present(hwnd, pane, gen):
                 return
-            bx, by = home["recreation"]
-            if not self._click_norm(hwnd, pane, bx, by, "Recreation"):
-                return
-            if not self._sleep_check(0.65, gen):
-                return
+            bgr_pre = grab_bgr(pane)
+            if self._is_home_rest_visible(bgr_pre) or bgr_pre is None:
+                bx, by = home["recreation"]
+                if not self._click_norm(hwnd, pane, bx, by, "Recreation"):
+                    return
+                if not self._sleep_check(0.75, gen):
+                    return
             # If a Pal/Group outing modal opened (state didn't advance yet), pick the right card
             is_pal = bool(act.get("is_pal_outing"))
             select_id = int(act.get("select_id") or 0)
             if is_pal:
-                # Pal/Group card is usually below the solo trainee outing card (2nd row ~0.47, 3rd ~0.58)
-                pal_y = 0.47 if select_id <= 1 else min(0.68, 0.36 + 0.11 * select_id)
-                self._click_norm(hwnd, pane, 0.50, pal_y, "Pal Outing Card")
+                if select_id in GM_OUTING_PARTNER_Y:
+                    # Step 1: Select Progenitors & Guides on Choose Recreation modal (if still on that modal),
+                    # or directly select the Goddess partner if already on Choose Recreation Partner!
+                    partner_y = GM_OUTING_PARTNER_Y[select_id]
+                    if not self._click_norm(hwnd, pane, 0.50, 0.34, "Pal/Group Recreation Row"):
+                        return
+                    if not self._sleep_check(0.65, gen):
+                        return
+                    self._click_norm(hwnd, pane, 0.50, partner_y, f"GM Partner ({select_id})")
+                else:
+                    pal_y = 0.48 if select_id <= 1 else 0.48
+                    self._click_norm(hwnd, pane, 0.50, pal_y, "Pal Outing Card")
             else:
                 self._click_norm(hwnd, pane, 0.50, 0.35, "Solo Outing Card")
             return
@@ -975,8 +1021,9 @@ class AutoPlayer:
 
         # 8) Races (Mandatory, Voluntary, and Grand Masters Goddess Races)
         if kind in ("race", "venus_race"):
-            if not self._dismiss_blocking_modal_if_present(hwnd, pane, gen):
-                return
+            if kind != "venus_race":
+                if not self._dismiss_blocking_modal_if_present(hwnd, pane, gen):
+                    return
             self._execute_race(hwnd, pane, act, gen, home)
             return
 
@@ -997,8 +1044,26 @@ class AutoPlayer:
         race_name = str(act.get("race_name") or "").strip()
         running_style = int(act.get("running_style") or 0)
 
-        if phase == "entry":
-            if mandatory:
+        bgr0 = grab_bgr(pane)
+        on_paddock = self._is_paddock_screen(bgr0)
+
+        if not on_paddock and (phase == "entry" or self._is_home_rest_visible(bgr0) or kind == "venus_race" or not mandatory):
+            if kind == "venus_race":
+                # Growth Race / WBC / SWBC / Grand Masters: Skills is left (0.33, 0.85), GR/Race Day is right (0.66, 0.85)!
+                if not self._click_norm(hwnd, pane, VENUS_RACE_BTN_POINT[0], VENUS_RACE_BTN_POINT[1], "GR / Goddess Race"):
+                    return
+                if not self._sleep_check(0.95, gen):
+                    return
+                bgr_after_gr = grab_bgr(pane)
+                modal_btns = [
+                    b for b in (find_green_buttons(bgr_after_gr, y_min=0.66, y_max=0.78) if bgr_after_gr is not None else [])
+                    if b[0] >= 0.55
+                ]
+                if modal_btns:
+                    chosen = max(modal_btns, key=lambda b: b[0])
+                    if not self._click_norm(hwnd, pane, chosen[0], chosen[1], "GR Race Confirm"):
+                        return
+            elif mandatory:
                 rx, ry = home["mandatory_race"]
                 if not self._click_norm(hwnd, pane, rx, ry, "Mandatory Race"):
                     return
@@ -1056,29 +1121,18 @@ class AutoPlayer:
                     return
                 if not self._sleep_check(0.55, gen):
                     return
-                if not self._click_green_or_fallback(hwnd, pane, BOTTOM_CENTER_CTA, "Enter Race", y_min=0.78, y_max=0.98):
+                if not self._click_green_or_fallback(hwnd, pane, BOTTOM_CENTER_CTA, "Enter Race", y_min=0.78, y_max=0.94):
                     return
                 if not self._sleep_check(0.65, gen):
                     return
-                self._click_green_or_fallback(hwnd, pane, MODAL_CONFIRM_RIGHT, "Race Modal OK", y_min=0.58, y_max=0.80)
+                self._click_green_or_fallback(hwnd, pane, RACE_DETAILS_CONFIRM, "Race Modal OK", y_min=0.66, y_max=0.80)
 
-        # Wait for paddock / race_entry to settle before setting style & clicking See Results
-        if not self._sleep_check(1.3, gen):
-            return
-
-        if 1 <= running_style <= 4:
-            if not self._click_norm(hwnd, pane, STRATEGY_BTN_POINT[0], STRATEGY_BTN_POINT[1], "Change Strategy"):
+        # Wait for paddock to appear before clicking View Results (never blindly click View Results on Home/Skills!)
+        if not on_paddock:
+            if not self._sleep_check(1.3, gen):
                 return
-            if not self._sleep_check(0.55, gen):
-                return
-            sx, sy = RUNNING_STYLE_POINTS[running_style]
-            if not self._click_norm(hwnd, pane, sx, sy, f"Style {running_style}"):
-                return
-            if not self._sleep_check(0.4, gen):
-                return
-            self._click_green_or_fallback(hwnd, pane, MODAL_CONFIRM_RIGHT, "Confirm Strategy", y_min=0.60, y_max=0.82)
-            if not self._sleep_check(0.55, gen):
+            if not self._is_paddock_screen(grab_bgr(pane)):
                 return
 
-        # Click "See Results" (quick race skip) on paddock screen
-        self._click_norm(hwnd, pane, SEE_RESULTS_POINT[0], SEE_RESULTS_POINT[1], "See Results")
+        # Click "View Results" (quick race skip) on Paddock screen
+        self._click_norm(hwnd, pane, SEE_RESULTS_POINT[0], SEE_RESULTS_POINT[1], "View Results")
