@@ -772,6 +772,9 @@ class AdvisorTests(unittest.TestCase):
         self.assertAlmostEqual(centers[2][1], 0.66, delta=0.02)
 
     def test_autoplayer_safety_and_auto_pause(self) -> None:
+        from unittest.mock import patch
+        import numpy as np
+        import advisor.autoplay as autoplay_mod
         from advisor.autoplay import AutoPlayer
         from advisor.win_input import Rect
 
@@ -780,109 +783,107 @@ class AdvisorTests(unittest.TestCase):
             cfg = AdvisorConfig(Path(tmpdir.name) / "config.json")
             cfg.update(autoplay_dry_run=True, autoplay_delay=0.05)
             logs: list[str] = []
-            # Overlay rect covers the entire screen -> _click_norm must refuse and pause Autoplay
-            ap = AutoPlayer(
-                cfg,
-                on_log=logs.append,
-                get_overlay_rect=lambda: Rect(0, 0, 5000, 5000),
-            )
-            ap.set_enabled(True)
-            pane = Rect(0, 0, 540, 960)
-            ok = ap._click_norm(0, pane, 0.5, 0.5, "TestBtn")
-            self.assertFalse(ok)
-            self.assertFalse(ap.enabled)
-            self.assertTrue(any("covered by Sweepy overlay" in m for m in logs))
+            with patch.object(autoplay_mod, "is_failsafe_corner", return_value=False):
+                # Overlay rect covers the entire screen -> _click_norm must refuse and pause Autoplay
+                ap = AutoPlayer(
+                    cfg,
+                    on_log=logs.append,
+                    get_overlay_rect=lambda: Rect(0, 0, 5000, 5000),
+                )
+                ap._trace_log_path = Path(tmpdir.name) / "ap.jsonl"
+                ap.set_enabled(True)
+                pane = Rect(0, 0, 540, 960)
+                ok = ap._click_norm(0, pane, 0.5, 0.5, "TestBtn")
+                self.assertFalse(ok)
+                self.assertFalse(ap.enabled)
+                self.assertTrue(any("covered by Sweepy overlay" in m for m in logs))
 
-            # Auto-pause on finish advice
-            ap2 = AutoPlayer(cfg, on_log=logs.append)
-            ap2.set_enabled(True)
-            ap2.on_engine_event({
-                "type": "advice",
-                "advice": Advice(category="finish", headline="CAREER COMPLETE!"),
-            })
-            time.sleep(0.25)
-            self.assertFalse(ap2.enabled)
+                # Auto-pause on finish advice
+                ap2 = AutoPlayer(cfg, on_log=logs.append)
+                ap2._trace_log_path = Path(tmpdir.name) / "ap2.jsonl"
+                ap2.set_enabled(True)
+                ap2.on_engine_event({
+                    "type": "advice",
+                    "advice": Advice(category="finish", headline="CAREER COMPLETE!"),
+                })
+                time.sleep(0.25)
+                self.assertFalse(ap2.enabled)
 
-            # Ramonu TE pit-stop: pauses once per career when has_ramonu=True, turn>=12, sp>=240
-            pit_reasons: list[str] = []
-            ap3 = AutoPlayer(
-                cfg,
-                on_log=logs.append,
-                on_state_change=lambda _en, r: pit_reasons.append(r) if r else None,
-            )
-            ap3.on_engine_event({
-                "type": "telemetry",
-                "data": {"scenario_id": 5, "turn": 14, "sp": 265, "has_ramonu": True, "single_mode_chara_id": 9991},
-            })
-            ap3.set_enabled(True)
-            ap3.on_engine_event({
-                "type": "advice",
-                "advice": Advice(category="training", headline="TRAIN SPEED", action={"kind": "training", "facility": "speed"}),
-            })
-            time.sleep(0.25)
-            self.assertFalse(ap3.enabled)
-            self.assertTrue(any("Ramonu TE pit-stop" in r for r in pit_reasons))
-            # Re-enabling in the same career must NOT re-trigger the pit-stop
-            pit_reasons.clear()
-            ap3._ramonu_paused_career = 9991
-            self.assertEqual(ap3._ramonu_paused_career, ap3._career_id)
+                # Ramonu TE pit-stop: pauses once per career when has_ramonu=True, turn>=12, sp>=240
+                pit_reasons: list[str] = []
+                ap3 = AutoPlayer(
+                    cfg,
+                    on_log=logs.append,
+                    on_state_change=lambda _en, r: pit_reasons.append(r) if r else None,
+                )
+                ap3._trace_log_path = Path(tmpdir.name) / "ap3.jsonl"
+                ap3.on_engine_event({
+                    "type": "telemetry",
+                    "data": {"scenario_id": 5, "turn": 14, "sp": 265, "has_ramonu": True, "single_mode_chara_id": 9991},
+                })
+                ap3.set_enabled(True)
+                ap3.on_engine_event({
+                    "type": "advice",
+                    "advice": Advice(category="training", headline="TRAIN SPEED", action={"kind": "training", "facility": "speed"}),
+                })
+                time.sleep(0.25)
+                self.assertFalse(ap3.enabled)
+                self.assertTrue(any("Ramonu TE pit-stop" in r for r in pit_reasons), f"pit_reasons={pit_reasons}")
+                # Re-enabling in the same career must NOT re-trigger the pit-stop
+                pit_reasons.clear()
+                ap3._ramonu_paused_career = 9991
+                self.assertEqual(ap3._ramonu_paused_career, ap3._career_id)
 
-            # _dismiss_blocking_modal_if_present: detects green modal button at y~0.65, x~0.72 and clicks Close (0.28, 0.65)
-            import numpy as np
-            from unittest.mock import patch
-            import advisor.autoplay as autoplay_mod
+                # _dismiss_blocking_modal_if_present: detects green modal button at y~0.65, x~0.72 and clicks Close (0.28, 0.65)
+                modal_img = np.zeros((1000, 560, 3), dtype=np.uint8)
+                modal_img[625:675, 340:470] = (40, 210, 70)  # Synthetic green Confirm at norm ~(0.72, 0.65)
+                dismiss_logs: list[str] = []
+                ap4 = AutoPlayer(cfg, on_log=dismiss_logs.append)
+                ap4._trace_log_path = Path(tmpdir.name) / "ap4.jsonl"
+                with patch.object(autoplay_mod, "grab_bgr", return_value=modal_img):
+                    ap4.set_enabled(True)
+                    ok_dismiss = ap4._dismiss_blocking_modal_if_present(0, pane, ap4._state_gen)
+                self.assertTrue(ok_dismiss, f"dismiss_logs={dismiss_logs}")
+                self.assertTrue(any("Dismiss Modal (Close)" in m and "0.28,0.65" in m for m in dismiss_logs))
 
-            modal_img = np.zeros((1000, 560, 3), dtype=np.uint8)
-            modal_img[625:675, 340:470] = (40, 210, 70)  # Synthetic green Confirm at norm ~(0.72, 0.65)
-            dismiss_logs: list[str] = []
-            ap4 = AutoPlayer(cfg, on_log=dismiss_logs.append)
-            with (
-                patch.object(autoplay_mod, "grab_bgr", return_value=modal_img),
-                patch.object(autoplay_mod, "is_failsafe_corner", return_value=False),
-            ):
-                ap4.set_enabled(True)
-                ok_dismiss = ap4._dismiss_blocking_modal_if_present(0, pane, ap4._state_gen)
-            self.assertTrue(ok_dismiss, f"dismiss_logs={dismiss_logs}")
-            self.assertTrue(any("Dismiss Modal (Close)" in m and "0.28,0.65" in m for m in dismiss_logs))
+                # AGY Vision Recovery: gridded image helper + watchdog escalation on nudge #2 (click & pause) + trace JSONL
+                gridded = autoplay_mod._draw_normalized_grid(modal_img)
+                self.assertEqual(gridded.shape, modal_img.shape)
+                vis_logs: list[str] = []
+                ap5 = AutoPlayer(cfg, on_log=vis_logs.append)
+                ap5._trace_log_path = Path(tmpdir.name) / "ap5.jsonl"
+                dummy_adv = Advice(category="training", headline="TRAIN SPEED", action={"kind": "training", "facility": "speed"})
+                with (
+                    patch.object(autoplay_mod, "find_game_window", return_value=(123, pane)),
+                    patch.object(autoplay_mod, "grab_bgr", return_value=modal_img),
+                    patch.object(
+                        ap5,
+                        "_ask_agy_vision_recovery",
+                        return_value={"action": "click", "x": 0.72, "y": 0.65, "label": "Confirm", "reason": "Dismiss popup", "_latency_ms": 1200},
+                    ),
+                ):
+                    ap5.set_enabled(True)
+                    ap5._run_watchdog_step(2, dummy_adv, ap5._state_gen, 5, 15)
+                self.assertTrue(any("AGY Vision: Confirm" in m and "0.72,0.65" in m for m in vis_logs))
+                self.assertTrue(ap5._trace_log_path.is_file())
 
-            # AGY Vision Recovery: gridded image helper + watchdog escalation on nudge #2 (click & pause)
-            gridded = autoplay_mod._draw_normalized_grid(modal_img)
-            self.assertEqual(gridded.shape, modal_img.shape)
-            vis_logs: list[str] = []
-            ap5 = AutoPlayer(cfg, on_log=vis_logs.append)
-            dummy_adv = Advice(category="training", headline="TRAIN SPEED", action={"kind": "training", "facility": "speed"})
-            with (
-                patch.object(autoplay_mod, "find_game_window", return_value=(123, pane)),
-                patch.object(autoplay_mod, "grab_bgr", return_value=modal_img),
-                patch.object(autoplay_mod, "is_failsafe_corner", return_value=False),
-                patch.object(
-                    ap5,
-                    "_ask_agy_vision_recovery",
-                    return_value={"action": "click", "x": 0.72, "y": 0.65, "label": "Confirm", "reason": "Dismiss popup", "_latency_ms": 1200},
-                ),
-            ):
-                ap5.set_enabled(True)
-                ap5._run_watchdog_step(2, dummy_adv, ap5._state_gen, 15)
-            self.assertTrue(any("AGY Vision: Confirm" in m and "0.72,0.65" in m for m in vis_logs))
+                with (
+                    patch.object(autoplay_mod, "find_game_window", return_value=(123, pane)),
+                    patch.object(autoplay_mod, "grab_bgr", return_value=modal_img),
+                    patch.object(
+                        ap5,
+                        "_ask_agy_vision_recovery",
+                        return_value={"action": "pause", "label": "Alarm Clock", "reason": "Manual alarm clock decision", "_latency_ms": 900},
+                    ),
+                ):
+                    ap5._run_watchdog_step(4, dummy_adv, ap5._state_gen, 5, 15)
+                self.assertFalse(ap5.enabled)
 
-            with (
-                patch.object(autoplay_mod, "find_game_window", return_value=(123, pane)),
-                patch.object(autoplay_mod, "grab_bgr", return_value=modal_img),
-                patch.object(autoplay_mod, "is_failsafe_corner", return_value=False),
-                patch.object(
-                    ap5,
-                    "_ask_agy_vision_recovery",
-                    return_value={"action": "pause", "label": "Alarm Clock", "reason": "Manual alarm clock decision", "_latency_ms": 900},
-                ),
-            ):
-                ap5._run_watchdog_step(4, dummy_adv, ap5._state_gen, 15)
-            self.assertFalse(ap5.enabled)
-
-            ap.stop()
-            ap2.stop()
-            ap3.stop()
-            ap4.stop()
-            ap5.stop()
+                ap.stop()
+                ap2.stop()
+                ap3.stop()
+                ap4.stop()
+                ap5.stop()
         finally:
             tmpdir.cleanup()
 

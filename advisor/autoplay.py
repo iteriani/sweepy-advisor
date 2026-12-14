@@ -77,9 +77,9 @@ TRAINING_FACILITY_POINTS: dict[str, tuple[float, float]] = {
     "wiz": (0.85, 0.835),
 }
 
-# Fallback normalized Y positions for event choices (calibrated from 093_t07_ps5_click.jpg)
+# Fallback normalized Y positions for event choices (calibrated from live gridded screenshots)
 EVENT_CHOICE_FALLBACK_Y: dict[int, tuple[float, ...]] = {
-    2: (0.555, 0.675),
+    2: (0.595, 0.698),
     3: (0.495, 0.595, 0.695),
     4: (0.42, 0.51, 0.60, 0.69),
     5: (0.36, 0.44, 0.52, 0.60, 0.69),
@@ -168,12 +168,38 @@ class AutoPlayer:
         self._pending_gen: int = 0
         self._last_acted_gen: int = -1
         self._last_action_ts: float = 0.0
+        self._last_exec_start_ts: float = 0.0
         self._watchdog_nudges: int = 0
+        self._trace_log_path: Path | None = None
 
         self._worker = threading.Thread(target=self._run_loop, name="sweepy-autoplay", daemon=True)
         self._hotkey_thread = threading.Thread(target=self._hotkey_loop, name="sweepy-f8", daemon=True)
         self._worker.start()
         self._hotkey_thread.start()
+
+    def _trace(self, event_type: str, **fields: Any) -> None:
+        """Append a structured JSONL telemetry record to snapshots/autoplay_logs/autoplay_<ts>.jsonl."""
+        try:
+            with self._lock:
+                if self._trace_log_path is None:
+                    log_dir = PROJECT_ROOT / "snapshots" / "autoplay_logs"
+                    log_dir.mkdir(parents=True, exist_ok=True)
+                    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+                    self._trace_log_path = log_dir / f"autoplay_{ts}.jsonl"
+                path = self._trace_log_path
+                rec: dict[str, Any] = {
+                    "ts": datetime.now().isoformat(timespec="milliseconds"),
+                    "event": event_type,
+                    "turn": self._turn,
+                    "gen": self._state_gen,
+                    "enabled": self._enabled,
+                    "dry_run": self._dry_run,
+                }
+            rec.update(fields)
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
 
     @property
     def enabled(self) -> bool:
@@ -209,6 +235,7 @@ class AutoPlayer:
         if changed or reason:
             status = "ON" + (" (DRY-RUN)" if self._dry_run else "") if self._enabled else "OFF"
             self._log(f"Autoplay {status}" + (f" — {reason}" if reason else ""))
+            self._trace("toggle", status=status, reason=reason)
             self._notify_state(reason)
 
     def set_dry_run(self, dry_run: bool) -> None:
@@ -243,12 +270,27 @@ class AutoPlayer:
             adv = ev.get("advice")
             if not isinstance(adv, Advice):
                 return
+            advance_ms: int | None = None
+            prev_nudges = 0
             with self._lock:
+                if self._enabled and self._last_exec_start_ts > 0 and self._last_acted_gen == self._pending_gen:
+                    advance_ms = int((time.monotonic() - self._last_exec_start_ts) * 1000)
+                    prev_nudges = self._watchdog_nudges
                 self._state_gen += 1
                 self._pending_advice = adv
                 self._pending_gen = self._state_gen
                 self._watchdog_nudges = 0
                 self._wake_event.set()
+            if self._enabled:
+                self._trace(
+                    "advice",
+                    category=adv.category,
+                    headline=adv.headline,
+                    raw_op=adv.raw_op,
+                    action=adv.action,
+                    prev_advance_ms=advance_ms,
+                    prev_nudges=prev_nudges,
+                )
 
     # ------------------------------------------------------------------
     # Calibration / visual preview helper
@@ -345,14 +387,18 @@ class AutoPlayer:
             ov_rect = self.get_overlay_rect()
             if ov_rect is not None and ov_rect.contains(sx, sy):
                 self._log(f"SKIPPED '{label}' ({sx},{sy}) — covered by Sweepy overlay! Move overlay aside.")
+                self._trace("click", label=label, nx=round(nx, 3), ny=round(ny, 3), sx=sx, sy=sy, skipped="overlay_overlap")
                 self.set_enabled(False, reason="Overlay covers click target")
                 return False
         if self._dry_run:
             self._log(f"[DRY-RUN] Would click {label} at ({sx}, {sy}) [norm {nx:.2f},{ny:.2f}]")
+            self._trace("click", label=label, nx=round(nx, 3), ny=round(ny, 3), sx=sx, sy=sy)
             return True
         focus_window(hwnd)
+        time.sleep(0.08)
         cx, cy = click_screen(sx, sy)
         self._log(f"Clicked {label} ({cx}, {cy})")
+        self._trace("click", label=label, nx=round(nx, 3), ny=round(ny, 3), sx=cx, sy=cy)
         return True
 
     # ------------------------------------------------------------------
@@ -398,7 +444,7 @@ class AutoPlayer:
                 ramonu_done = (self._ramonu_paused_career == career_id)
 
             if nudges > 0:
-                self._run_watchdog_step(nudges, adv, gen, turn)
+                self._run_watchdog_step(nudges, adv, gen, scen_id, turn)
                 continue
 
             if adv.category in AUTO_PAUSE_CATEGORIES:
@@ -435,9 +481,23 @@ class AutoPlayer:
             pane = self._resolve_pane(client_rect)
 
             try:
+                t_exec = time.monotonic()
+                with self._lock:
+                    self._last_exec_start_ts = t_exec
                 self._execute_advice(hwnd, pane, adv, gen, scen_id, turn)
+                with self._lock:
+                    if self._state_gen == gen:
+                        self._last_action_ts = time.monotonic()
+                self._trace(
+                    "execute_done",
+                    kind=str((adv.action or {}).get("kind") or adv.category),
+                    headline=adv.headline,
+                    elapsed_ms=int((time.monotonic() - t_exec) * 1000),
+                    still_waiting=self._still_valid(gen),
+                )
             except Exception as exc:
                 self._log(f"Error executing {adv.headline}: {exc}")
+                self._trace("error", headline=adv.headline, error=str(exc))
                 self.set_enabled(False, reason="Execution error")
 
     def _home_map(self, scen_id: int, turn: int, is_summer: bool = False) -> dict[str, tuple[float, float]]:
@@ -585,11 +645,19 @@ class AutoPlayer:
             pass
         return parsed
 
-    def _run_watchdog_step(self, nudges: int, adv: Advice, gen: int, turn: int) -> None:
+    def _is_home_rest_visible(self, bgr: np.ndarray | None) -> bool:
+        """Detect the green Rest oval at top-left of the Home button grid (~0.16, 0.77)."""
+        if bgr is None:
+            return False
+        btns = find_green_buttons(bgr, y_min=0.72, y_max=0.83)
+        return any(0.06 <= b[0] <= 0.27 for b in btns)
+
+    def _run_watchdog_step(self, nudges: int, adv: Advice, gen: int, scen_id: int, turn: int) -> None:
         """
         Handle stuck screens when no new Frida packet arrives after acting:
-        - Nudge #1, #3, #5, #7: fast zero-token OpenCV green CTA / neutral tap (handles cutscenes/trophies).
+        - Nudge #1: smart 0-token retry of the intended advice (catches late event bars / swallowed entry clicks).
         - Nudge #2, #4, #6: escalate screenshot to AGY Vision Recovery for pixel-accurate unsticking!
+        - Nudge #3, #5, #7: safe OpenCV green CTA (excluding Home's Rest x<0.25 and bottom Skip/Quick y>0.94) or tap.
         """
         found = find_game_window(self.config.data["process_name"])
         if found is None:
@@ -600,8 +668,21 @@ class AutoPlayer:
         if bgr is None:
             return
 
+        if nudges == 1:
+            self._log(f"Watchdog #1: retrying {adv.headline}...")
+            self._trace("watchdog", nudge=nudges, mode="retry", headline=adv.headline)
+            try:
+                self._execute_advice(hwnd, pane, adv, gen, scen_id, turn)
+            except Exception as exc:
+                self._log(f"Watchdog retry error: {exc}")
+            with self._lock:
+                if self._state_gen == gen:
+                    self._last_action_ts = time.monotonic()
+            return
+
         if nudges in (2, 4, 6):
             self._log(f"Stuck ({nudges} nudges) — forwarding screenshot to AGY Vision Recovery...")
+            self._trace("watchdog", nudge=nudges, mode="vision_start", headline=adv.headline)
             res = self._ask_agy_vision_recovery(
                 bgr,
                 adv,
@@ -611,12 +692,24 @@ class AutoPlayer:
             # Re-verify screen didn't already advance while AGY was looking at the screenshot!
             if not self._still_valid(gen):
                 self._log("Game advanced while AGY Vision was analyzing — skipping stale vision click.")
+                self._trace("watchdog", nudge=nudges, mode="vision_stale", headline=adv.headline)
                 return
             if isinstance(res, dict):
                 v_act = str(res.get("action") or "").strip().lower()
                 v_label = str(res.get("label") or "Vision Target").strip()[:40]
                 v_reason = str(res.get("reason") or "").strip()[:100]
                 v_ms = int(res.get("_latency_ms") or 0)
+                self._trace(
+                    "vision_recovery",
+                    nudge=nudges,
+                    latency_ms=v_ms,
+                    action=v_act,
+                    x=res.get("x"),
+                    y=res.get("y"),
+                    label=v_label,
+                    reason=v_reason,
+                    image=Path(str(res.get("_image") or "")).name,
+                )
                 if v_act == "pause":
                     self._log(f"[Vision {v_ms}ms] PAUSE: {v_reason}")
                     self.set_enabled(False, reason=f"Vision pause: {v_reason or v_label}")
@@ -653,7 +746,17 @@ class AutoPlayer:
                         return
                 self._log(f"[Vision {v_ms}ms] Unusable response ({v_act!r}); falling back to OpenCV nudge.")
 
-        btns = find_green_buttons(bgr, y_min=0.62, y_max=0.97)
+        # Safe OpenCV green CTA filter: exclude Home's Rest button (x < 0.26) and Skip/Quick bar (y > 0.94)
+        btns = [
+            b for b in find_green_buttons(bgr, y_min=0.62, y_max=0.94)
+            if b[0] >= 0.26
+        ]
+        self._trace(
+            "watchdog",
+            nudge=nudges,
+            mode="opencv",
+            green_btns=[(round(b[0], 2), round(b[1], 2)) for b in btns],
+        )
         if btns:
             chosen = max(btns, key=lambda b: (b[1], b[0]))
             self._click_norm(hwnd, pane, chosen[0], chosen[1], f"Watchdog CTA #{nudges}")
@@ -688,28 +791,35 @@ class AutoPlayer:
                     return
             return
 
-        # 1) Single-choice event / tap-through
+        # 1) Single-choice event / tap-through (also dismisses 2-choice Tutorial prompt via bottom option!)
         if kind == "continue":
             for _ in range(8):
                 if not self._still_valid(gen):
                     return
-                if not self._click_norm(hwnd, pane, NEUTRAL_TAP_POINT[0], NEUTRAL_TAP_POINT[1], "Continue Event"):
-                    return
+                bgr = grab_bgr(pane)
+                tut_bars = detect_event_choice_centers(bgr, 2) if bgr is not None else []
+                if len(tut_bars) == 2:
+                    if not self._click_norm(hwnd, pane, tut_bars[-1][0], tut_bars[-1][1], "Dismiss Tutorial Choice"):
+                        return
+                else:
+                    if not self._click_norm(hwnd, pane, NEUTRAL_TAP_POINT[0], NEUTRAL_TAP_POINT[1], "Continue Event"):
+                        return
                 if not self._sleep_check(0.85, gen):
                     return
             return
 
-        # 2) Multi-choice event
+        # 2) Multi-choice event (wait up to ~4.2s for dialogue animation & choice bars to slide in)
         if kind == "event":
             slot = int(act.get("choice_slot") or adv.highlight_choice_slot or 1)
             count = int(act.get("choice_count") or 2)
-            # Wait briefly for choice bars to finish sliding in
             chosen_pt: tuple[float, float] | None = None
-            for _ in range(4):
+            bars_found = 0
+            for _ in range(12):
                 bgr = grab_bgr(pane)
                 bars = detect_event_choice_centers(bgr, count) if bgr is not None else []
                 if len(bars) >= slot:
                     chosen_pt = bars[slot - 1]
+                    bars_found = len(bars)
                     break
                 if not self._sleep_check(0.35, gen):
                     return
@@ -717,6 +827,7 @@ class AutoPlayer:
                 ys = EVENT_CHOICE_FALLBACK_Y.get(count, EVENT_CHOICE_FALLBACK_Y[3])
                 ny = ys[min(slot - 1, len(ys) - 1)]
                 chosen_pt = (0.50, ny)
+            self._trace("event_pick", slot=slot, count=count, bars_found=bars_found, pt=[round(chosen_pt[0], 3), round(chosen_pt[1], 3)])
             self._click_norm(hwnd, pane, chosen_pt[0], chosen_pt[1], f"Choice #{slot}")
             return
 
@@ -728,16 +839,19 @@ class AutoPlayer:
                 return
             if not self._dismiss_blocking_modal_if_present(hwnd, pane, gen):
                 return
-            tx, ty = home["training"]
-            if not self._click_norm(hwnd, pane, tx, ty, "Training Menu"):
-                return
-            if not self._sleep_check(0.55, gen):
-                return
+            bgr_pre = grab_bgr(pane)
+            on_home = self._is_home_rest_visible(bgr_pre) or bgr_pre is None
+            if on_home:
+                tx, ty = home["training"]
+                if not self._click_norm(hwnd, pane, tx, ty, "Training Menu"):
+                    return
+                if not self._sleep_check(0.75, gen):
+                    return
             fx, fy = TRAINING_FACILITY_POINTS[fac]
             if not self._click_norm(hwnd, pane, fx, fy, f"Select {fac.title()}"):
                 return
             # Wait briefly — if Speed was already selected, 1st click may have executed it already!
-            if not self._sleep_check(0.45, gen):
+            if not self._sleep_check(0.50, gen):
                 return
             self._click_norm(hwnd, pane, fx, fy, f"Confirm {fac.title()}")
             return
