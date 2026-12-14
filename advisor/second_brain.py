@@ -347,7 +347,9 @@ EXPERT STRATEGY & USER PRIORITIES (HIGHEST PRIORITY FIRST):
    - BLUE BURST: Every card on that facility gives a hint + bond + 20 SP (25 SP on Wit) AND GUARANTEES Ancestors post-training event if Ancestors is present! Huge value on 3-4+ stacked cards or with Ancestors.
    - YELLOW BURST: Weakest burst (forces all cards to rainbow). Best popped on a sub-training with 0-1 matching cards to catch up lagging stats, NOT on an already-rainbowing facility. Don't stall Yellow and block your next Wisdom chain!
 4. ENERGY, FAILURE RISK, RESTING & ANCESTORS DATES:
-   - FIRST TWO TURNS (T1-T2): Prioritize keeping energy high (e.g., Recreation/Outing for Mood Up, or Wit training) unless there is a giga training (e.g., 3-4+ stacked partners / Ancestors bond stack).
+   - FIRST TWO TURNS (T1-T2):
+     * Turn 1: Taking a 2+ partner training stack is fine (great for early bonds), as long as Turn 2 follows up with Recreation/Outing!
+     * Turn 2: Prioritize Recreation/Outing (Mood Up + Energy recovery to stay high energy) unless there is a giga training (e.g., 3-4+ stacked partners / Ancestors bond stack).
    - FAILURE RATE vs TRAINING VALUE (EV): Weigh fail_pct against the training payoff rather than being overly risk-averse!
      * <=10-12% fail on a GOOD training (strong stats/SP, rainbow, 3+ partner bond click, or Ancestors rainbow/extra token): TAKE IT — do NOT dodge to Rest/Outing just to avoid 5-12% fail!
      * 13-20% fail: take only for a huge/high-value rainbow or critical Ancestors/double-shard click; otherwise prefer Wit/Outing/Rest.
