@@ -337,7 +337,9 @@ EXPERT RULES & USER PRIORITIES (HIGHEST PRIORITY FIRST):
      * Non-Wit rainbow = 2 fragments; Wit rainbow = 40% 2 / 60% 1; Rest/Outing/Race = 20% 2 / 80% 1; Career Goal Race = 2; Ancestors post-training event = +1 chosen color (only way to get 3 in 1 turn).
      * Ignore fragment stat bonuses except as minor tiebreakers — color & Wisdom pacing matter far more!
    - Anchor schedule: Start locking RED in Slot 1/5 during Classic Oct-Dec (T43-47), Senior Oct-Dec (T67-71), and Finale prep (T73-77). Watch for clustered Nov/Dec G1 goal races so they don't ruin Red pacing!
-   - If a RED burst is ALREADY READY on T46-47, T70-71, or T76-77 and Sweepy tries to pop Red early ("wisdom"), OVERRIDE to HOLD Red and take a safe training/rest instead.
+   - CRITICAL FRAGMENT-TURN MATH: Activating a Goddess Burst consumes that turn with 0 fragments gained!
+     * If a RED burst is ALREADY READY with `turns_until_red_anchor <= 4` (T44-47, T68-71, T74-77), popping it leaves <=3 fragment turns to collect 8 fragments (mathematically impossible!) -> ALWAYS OVERRIDE to HOLD Red and take a safe training/rest instead!
+     * Even at `turns_until_red_anchor == 5` (T43 or T67), popping leaves only 4 fragment turns to collect 8 fragments (requires 2.0/turn every single turn!) -> STRONGLY PREFER HOLDING Red unless you have BOTH a huge burst training AND Ancestors passion/double-rainbow pace to realistically rebuild 8 fragments in 4 turns!
    - Check `other_command_shards` too (Rest/Outing/Race can also carry a needed Red or double fragment!).
 3. WISDOM ORDER, LEVEL MILESTONES & BURST EXECUTION:
    - First Wisdom of Year 1 should ALWAYS be BLUE (Hint Rate Up +20% speeds early bonds; After-Training Event Up +20 boosts Ancestors procs).
@@ -544,7 +546,7 @@ def classify_command_action(command_id: int) -> dict[str, Any]:
         return {"kind": "training", "command_id": cid, "facility": fac_map[cid]}
     if cid in (701, 901):
         return {"kind": "rest", "command_id": cid}
-    if cid in (301, 302, 303, 304, 305):
+    if 300 <= cid <= 399:
         return {"kind": "outing", "command_id": cid}
     if cid == 801:
         return {"kind": "infirmary", "command_id": cid}
@@ -1482,20 +1484,25 @@ class SecondBrain:
             if overridden is not None:
                 return overridden, f"2nd Brain OVERRIDE: Pop RED before T{turn} action/race", False
 
-        # Rule 3: Flag if Sweepy wants to pop a ready RED burst 1-2 turns BEFORE T48 / T72 / T78
+        # Rule 3: Flag if Sweepy wants to pop a ready RED burst 1-5 turns BEFORE T48 / T72 / T78.
+        # Popping consumes the current turn with 0 fragments, leaving only (turns_left - 1) turns to rebuild 8 fragments!
         anchor, turns_left = next_red_anchor(turn)
         if (
-            turns_left in (1, 2)
+            turns_left in (1, 2, 3, 4, 5)
             and pyramid.get("ready_burst") == "Red"
             and sweepy_advice.category == "wisdom"
         ):
             return None, "", True
 
         # Rule 4: Actively aim for RED shards in Red-anchor prep windows (Classic Oct-Dec T43-47,
-        # Senior Oct-Dec T67-71, GM Finale prep T73-77) when Red isn't locked yet.
+        # Senior Oct-Dec T67-71, GM Finale prep T73-77) when Red isn't locked yet AND 8/8 is still reachable.
         in_red_window = (43 <= turn <= 47) or (67 <= turn <= 71) or (73 <= turn <= 77)
+        bottom_count = int(pyramid.get("bottom_count") or 0)
+        frags_needed = max(0, 8 - bottom_count)
+        red_still_reachable = frags_needed <= (2 * max(0, turns_left))
         if (
             in_red_window
+            and red_still_reachable
             and not pyramid.get("ready_burst")
             and not pyramid.get("red_locked")
             and sweepy_advice.category == "training"
@@ -1507,7 +1514,6 @@ class SecondBrain:
             picked_is_red = bool(picked_row and (picked_row.get("shard") or {}).get("color") == "Red")
 
             if not picked_is_red:
-                bottom_count = int(pyramid.get("bottom_count") or 0)
                 next_slot = bottom_count + 1  # 1..8
                 slot1 = pyramid.get("slot1")
                 slot5 = pyramid.get("slot5")
@@ -1529,19 +1535,26 @@ class SecondBrain:
                             red_candidates,
                             key=lambda f: (1 if (f.get("shard") or {}).get("double") else 0, f["total_stat"] + f["sp"]),
                         )
-                        slot_reason = f"Lock Slot {next_slot} RED" if next_slot in (1, 5) else "Build RED majority"
-                        overridden = _make_override_advice(
-                            sweepy_advice,
-                            action_type="training",
-                            facility=best_red["facility"],
-                            choice_slot=None,
-                            reason=f"{slot_reason} for T{anchor} (+{best_red['total_stat']} stat, {best_red['fail_pct']}% fail)",
-                            state=state,
-                            event_view=event_view,
-                            source_tag="2nd Brain",
-                        )
-                        if overridden is not None:
-                            return overridden, f"2nd Brain OVERRIDE: {slot_reason} -> {best_red['facility'].upper()} (for T{anchor})", False
+                        # If we need >1 fragment/turn to reach 8/8 in time, don't sacrifice a massive stat click for a weak 1-shard Red!
+                        tight_pace = frags_needed > max(1, turns_left)
+                        best_is_double = bool((best_red.get("shard") or {}).get("double"))
+                        picked_val = int(picked_row["total_stat"] + picked_row["sp"]) if picked_row else 0
+                        red_val = int(best_red["total_stat"] + best_red["sp"])
+                        worth_override = (not tight_pace) or best_is_double or (picked_val - red_val <= 18)
+                        if worth_override:
+                            slot_reason = f"Lock Slot {next_slot} RED" if next_slot in (1, 5) else "Build RED majority"
+                            overridden = _make_override_advice(
+                                sweepy_advice,
+                                action_type="training",
+                                facility=best_red["facility"],
+                                choice_slot=None,
+                                reason=f"{slot_reason} for T{anchor} (+{best_red['total_stat']} stat, {best_red['fail_pct']}% fail)",
+                                state=state,
+                                event_view=event_view,
+                                source_tag="2nd Brain",
+                            )
+                            if overridden is not None:
+                                return overridden, f"2nd Brain OVERRIDE: {slot_reason} -> {best_red['facility'].upper()} (for T{anchor})", False
 
         return None, "", False
 
@@ -1644,10 +1657,19 @@ class SecondBrain:
             ctx["active_event"] = event_view
 
         if hold_red_hint:
-            ctx["urgent_hint"] = (
-                f"Sweepy wants to pop a ready RED burst on T{turn}, only {turns_to_anchor} turn(s) before "
-                f"anchor T{anchor}! Strongly prefer OVERRIDING to a safe training or rest so Red is held for T{anchor}."
-            )
+            frag_turns_left = max(0, turns_to_anchor - 1)
+            if turns_to_anchor <= 4:
+                ctx["urgent_hint"] = (
+                    f"CRITICAL: Sweepy wants to pop a ready RED burst on T{turn} ({turns_to_anchor} turns before T{anchor}). "
+                    f"Popping consumes T{turn} with 0 fragments, leaving ONLY {frag_turns_left} turn(s) to rebuild 8 fragments "
+                    f"(MATHEMATICALLY IMPOSSIBLE!). OVERRIDE to HOLD Red and take a safe training/rest/outing instead!"
+                )
+            else:
+                ctx["urgent_hint"] = (
+                    f"WARNING: Sweepy wants to pop a ready RED burst on T{turn} (5 turns before T{anchor}). "
+                    f"Popping consumes T{turn} with 0 fragments, leaving ONLY 4 fragment turns to collect 8 fragments (2.0/turn required!). "
+                    f"STRONGLY PREFER OVERRIDING to HOLD Red unless facilities are an insane highroll AND Ancestors passion can realistically rebuild 8 fragments in 4 turns!"
+                )
 
         return ctx
 

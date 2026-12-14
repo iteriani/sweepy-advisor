@@ -401,7 +401,8 @@ class AdvisorEngine:
             try:
                 cnum = int(payload["choice_number"])
                 self.outcomes.on_choice_request(cnum)
-                self._pending_choice_slot = cnum
+                if cnum > 0:
+                    self._pending_choice_slot = cnum
             except (TypeError, ValueError):
                 pass
 

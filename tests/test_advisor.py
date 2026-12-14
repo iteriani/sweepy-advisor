@@ -916,8 +916,38 @@ class AdvisorTests(unittest.TestCase):
 
             # 6) OutcomeTracker must never union mutually exclusive random stats into fake all-stat rewards
             from advisor.outcomes import OutcomeTracker
+            from advisor.second_brain import classify_command_action
             merged_rng = OutcomeTracker.merge_diffs({"speed": 7}, {"wiz": 7})
             self.assertEqual(OutcomeTracker.format_stats(merged_rng), "1 Random Stat +7")
+            self.assertEqual(classify_command_action(390)["kind"], "outing")
+
+            # 7) Rule 4 must NOT override on T47 at 4/8 fragments (8/8 before T48 is mathematically unreachable!)
+            state_t47_dead = {
+                "chara_info": {"scenario_id": 5, "turn": 47, "vital": 60, "max_vital": 100},
+                "home_info": {
+                    "command_info_array": [
+                        {"command_id": 102, "failure_rate": 0, "params_inc_dec_info_array": [{"target_type": 3, "value": 24}]},
+                        {"command_id": 103, "failure_rate": 0, "params_inc_dec_info_array": [{"target_type": 4, "value": 22}]},
+                    ]
+                },
+                "venus_data_set": {
+                    "venus_chara_info_array": [{"chara_id": 9040, "venus_level": 3}],
+                    "venus_spirit_active_effect_info_array": [],
+                    "spirit_info_array": [
+                        {"spirit_num": 1, "spirit_id": 1},
+                        {"spirit_num": 2, "spirit_id": 2},
+                        {"spirit_num": 3, "spirit_id": 9},
+                        {"spirit_num": 4, "spirit_id": 10},
+                    ],
+                    "venus_chara_command_info_array": [
+                        {"command_id": 102, "spirit_id": 9},  # Blue
+                        {"command_id": 103, "spirit_id": 3},  # Red
+                    ],
+                },
+            }
+            sweepy_pow47 = Advice(category="training", headline="TRAIN POWER", highlight_facility="power", action={"kind": "training", "facility": "power"})
+            out_47, _ = sb.review(sweepy_pow47, {}, state_t47_dead, mdb)
+            self.assertEqual(out_47.highlight_facility, "power")
             sb.close()
         finally:
             tmpdir.cleanup()
