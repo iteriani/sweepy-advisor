@@ -321,8 +321,8 @@ EXPERT STRATEGY & USER PRIORITIES (HIGHEST PRIORITY FIRST):
    - SENIOR YEAR NEW YEAR ("New Year's Shrine Visit", Turn 49): ALWAYS pick Choice #3 (SP +35) over All Stats (+8 each) or Energy (+30).
    - EXTRA TRAINING (post-training -5 Energy vs +5 Energy event): Choice #1 ONLY gives +5 to 1 trained stat for -5 Energy (NOT +25 stats!). Pick Choice #2 (+5 Energy) whenever energy is NOT already nearly full (`vital <= max_vital - 5`); only take Choice #1 if energy is already capped (~96-100%+).
    - CLASSIC YEAR NEW YEAR ("New Year's Resolutions", Turn 25): Choice #1 ONLY gives +25 to 1 single stat (NOT +50!). Choice #2 = Energy +20, Choice #3 = SP +20. Prefer Energy +20 if low energy, or SP +20 if energy is high (e.g., after T24 Red Burst).
-   - ANCESTORS POST-TRAINING ("A Change of Pace with the Goddesses"): Choice #1 = +1 RED Fragment (Darley), Choice #2 = +1 BLUE Fragment (Godolphin), Choice #3 = +1 YELLOW Fragment (Byerley). Pick by fragment/Wisdom strategy (e.g. Red in Oct-Dec / Finale prep, Blue early Y1), NOT by minor +4 stat noise!
-   - On small events (+10 Energy vs +10 minor stats), value Energy strongly whenever below ~75 energy.
+   - ANCESTORS POST-TRAINING ("A Change of Pace with the Goddesses"): Choice #1 = +1 RED Fragment + SP +4~9, Choice #2 = +1 BLUE Fragment + Spd +4, Choice #3 = +1 YELLOW Fragment + Sta +4. CRITICAL: When `gm_pyramid.bottom_count == 8` OR `gm_pyramid.active_goddess` is non-null, this event adds ZERO fragments — it is purely a stat pick (SP vs Spd vs Sta), so NEVER pick or override for a fragment color when the pyramid is full/active! Also if a color is NOT in Slot 1/5 (or the pyramid is already locked), pick by stat value instead of forcing a dead fragment color.
+   - On small events (+10 Energy vs +10 minor stats), value Energy strongly whenever below ~75 energy; note "Mystery Fortune Ritual!" Choice #1 is All Stats +7 (+35 total) and "White Temptation" Choice #2 (+30 E) risks Slow Metabolism.
 2. MANDATORY RED BURSTS (Darley Arabian) AT CLASSIC LATE DEC (T48), SENIOR LATE DEC (T72), & FINALS (T78):
    - Red Burst gives +50 Energy, +4 Mood, Lv6 facilities for 1 turn, AND +35% Race Bonus.
    - CRITICAL MECHANIC: Grow Up Race (T24), WBC (T48), and Super WBC (T72) run immediately after your Late Dec action with NO Wisdom button inside them — you MUST pick "wisdom" to activate a ready Red Burst BEFORE taking your T48/T72 action (training, rest, outing, or G1 race) so +35% RB applies to both any Late Dec race/secret event AND the End-of-Year GM race!
@@ -331,7 +331,7 @@ EXPERT STRATEGY & USER PRIORITIES (HIGHEST PRIORITY FIRST):
      * Slots 1 & 5 decide the candidate colors. Same color in 1 & 5 = locked; different = majority color across all 8 wins (tie = 50/50).
      * Non-Wit rainbow = 2 fragments; Wit rainbow = 40% 2 / 60% 1; Rest/Outing/Race = 20% 2 / 80% 1; Career Goal Race = 2; Ancestors post-training = +1 chosen color (only way to get 3 in 1 turn).
      * Ignore fragment stat bonuses except as minor tiebreakers — color & Wisdom pacing matter far more!
-   - Anchor schedule: Start locking RED in Slot 1/5 during Classic Oct-Dec (T43-47), Senior Post-Summer Sep-Dec (T65-71 — watch out for back-to-back Oct/Nov G1s like Mainichi Okan + Tenno Sho Autumn!), and Finale prep (T73-77).
+   - Anchor schedule: Start locking RED in Slot 1/5 during Classic Oct-Dec (T43-47), Senior Post-Summer Sep-Dec (T65-71 — watch out for back-to-back Oct/Nov G1s like Mainichi Okan + Tenno Sho Autumn!), and Finale prep (T73-77). Note: on T70-T72 with a fresh 0/8 pyramid where T72 Red is unreachable, locking Slot 1 RED directly sets up your T78 Grand Masters Red Burst!
    - CRITICAL FRAGMENT-TURN MATH: Activating a Goddess Burst consumes that turn with 0 fragments gained!
      * If a RED burst is ALREADY READY with `turns_until_red_anchor <= 4` (T44-47, T68-71, T74-77), popping it leaves <=3 fragment turns to collect 8 fragments (NO TIME — mathematically impossible!) -> ALWAYS HOLD Red and take a safe training/rest/outing instead!
      * POST-SECOND-SUMMER SENIOR YEAR (T65-T71): Once Red is ready after Second Summer, it is almost always better to HOLD Red for T72 Super WBC rather than trying to pop AND rebuild another Red — you need to be 100% certain (e.g. T65-T66 with `ancestors_passion_active == true` and huge double-fragment pace) to ever pop early! Same caution at T43 (Classic Early Oct, only 4 fragment turns left).
@@ -1185,7 +1185,7 @@ class SecondBrain:
             mode = self.mode
         if mode != "agy_smart" or not self.has_llm_ready():
             return False
-        if sweepy_advice.category in ("continue", "searching", "error", "finish", "info"):
+        if sweepy_advice.category in ("continue", "searching", "error", "finish", "info", "evolve"):
             return False
         act = sweepy_advice.action or {}
         if sweepy_advice.category == "race":
@@ -1651,9 +1651,9 @@ class SecondBrain:
             "Compare BOTH moves critically — remember Sweepy's RL value search is strong on raw EV, so yield to \"sweepy\" "
             "on close training-vs-training coinflips, G1 voluntary races for fans/SP, or late Ancestors Date #4/#5 outings!\n"
             "- Choose \"sweepy\" if Sweepy's EV pick is reasonable/close, recovers energy pre-Summer (T35-36/T59-60), "
-            "or enters a high-value G1 race for fans/SP.\n"
+            "enters a high-value G1 race for fans/SP, or picks a stat on 'A Change of Pace with the Goddesses' when the pyramid is already 8/8 or Burst-active (0 fragments added!).\n"
             "- Choose \"second_brain\" ONLY if your pick fixes a clear, concrete Grand Masters mistake (Red anchor timing, "
-            "locking Slot 1 Red on T43/T65-67 with a solid training, balancing lagging Goddess colors toward 1/1/1->2/2/2->3/3/3, "
+            "locking Slot 1 Red on T43/T65-67 or on T70-72 fresh 0/8 for T78 with a solid training, balancing lagging Goddess colors toward 1/1/1->2/2/2->3/3/3, "
             "Senior NY SP, Extra Training +5 energy when not capped, guaranteed Blue-Burst Ancestors proc, "
             "beating a weak Wit click at >=85-100% energy with a stronger Speed/Stamina/Ancestors training, "
             "skipping a bad filler G3 race for a strong rainbow, or dodging a clearly bad fail/event trap).\n"
@@ -1712,7 +1712,7 @@ class SecondBrain:
         if mode == "off":
             return sweepy_advice, ""
 
-        if sweepy_advice.category in ("continue", "searching", "error", "finish", "info"):
+        if sweepy_advice.category in ("continue", "searching", "error", "finish", "info", "evolve"):
             return sweepy_advice, ""
 
         t0 = time.monotonic()
@@ -1755,7 +1755,7 @@ class SecondBrain:
 
         # Also protect against popping Red when turns_left <= 4 even if Stage-2 conflict resolution yielded to Sweepy!
         if force_llm_hold_red and turns_left <= 4 and sweepy_advice.category == "wisdom":
-            fb_adv = self._fallback_hold_red(sweepy_advice, state, pyramid, turn)
+            fb_adv = self._fallback_hold_red(sweepy_advice, state, pyramid, turn, independent_pick=independent_pick)
             if fb_adv is not None:
                 note = f"2nd Brain HARD HOLD: Never pop Red at T{turn} ({turns_left - 1} frag turns left before T{anchor})"
                 self._log_turn(
@@ -2023,7 +2023,7 @@ class SecondBrain:
         """
         with self._lock:
             mode = self.mode
-        if mode == "off" or sweepy_advice.category in ("continue", "searching", "error", "finish", "info"):
+        if mode == "off" or sweepy_advice.category in ("continue", "searching", "error", "finish", "info", "evolve"):
             return sweepy_advice, ""
         ind_pick = (
             self.decide_independent(state, mdb, event_view=event_view, cancel_event=cancel_event)
@@ -2191,10 +2191,18 @@ class SecondBrain:
                         new_rival = counts.get(picked_col, 0) + picked_gain if picked_col in counts else 0
                         need_red = counts["Red"] <= new_rival + 1
                 else:
-                    need_red = (
-                        (slot1 == "Red" and slot5 and slot5 != "Red" and counts["Red"] <= counts[slot5])
-                        or (slot5 == "Red" and slot1 and slot1 != "Red" and counts["Red"] <= counts[slot1])
+                    rival_col = slot5 if (slot1 == "Red" and slot5 and slot5 != "Red") else (
+                        slot1 if (slot5 == "Red" and slot1 and slot1 != "Red") else None
                     )
+                    if rival_col is not None:
+                        if next_slot == 8:
+                            # On the final slot (7/8), only force Red if it breaks a tie to WIN Red
+                            # (don't sacrifice a better training just to force a 50/50 coinflip from behind!)
+                            need_red = counts["Red"] == counts[rival_col]
+                        else:
+                            need_red = counts["Red"] <= counts[rival_col]
+                    else:
+                        need_red = False
                 if need_red:
                     red_candidates = [
                         f for f in facs
@@ -2239,13 +2247,47 @@ class SecondBrain:
         state: dict[str, Any],
         pyramid: dict[str, Any],
         turn: int,
+        *,
+        independent_pick: dict[str, Any] | None = None,
     ) -> Advice | None:
         anchor, _ = next_red_anchor(turn)
         chara = state.get("chara_info") if isinstance(state.get("chara_info"), dict) else {}
         vital = int(chara.get("vital") or 50)
         facs = _extract_facility_table(state, pyramid.get("command_shards") or {})
-        safe = [f for f in facs if f["fail_pct"] <= 15]
-        if vital < 35 or not safe:
+        safe = [f for f in facs if f.get("enabled", True) and f["fail_pct"] <= 15]
+
+        # If Blind AGY already selected a safe non-wisdom move (e.g. T77 Wit at 10% fail), honor it!
+        ind_act = independent_pick.get("action") if isinstance(independent_pick, dict) else None
+        if isinstance(ind_act, dict):
+            ik = str(ind_act.get("kind") or "")
+            if ik == "training":
+                ifac = str(ind_act.get("facility") or "")
+                row = next((f for f in safe if f["facility"] == ifac), None)
+                if row is not None:
+                    return _make_override_advice(
+                        sweepy_advice,
+                        action_type="training",
+                        facility=ifac,
+                        choice_slot=None,
+                        reason=f"HOLD RED for T{anchor}! Follow AGY -> {ifac.title()} ({row['fail_pct']}% fail).",
+                        state=state,
+                        event_view=None,
+                        source_tag="2nd Brain",
+                    )
+            elif ik in ("outing", "race") or (ik == "rest" and turn != 77):
+                return _make_override_advice(
+                    sweepy_advice,
+                    action_type=ik,
+                    facility=None,
+                    choice_slot=None,
+                    reason=f"HOLD RED for T{anchor}! Follow AGY -> {ik.title()}.",
+                    state=state,
+                    event_view=None,
+                    source_tag="2nd Brain",
+                )
+
+        # On T77 (last training turn before T78 Final + Red +50 Energy), NEVER Rest if any safe training (e.g. Wit) exists!
+        if (vital < 35 and turn != 77) or not safe:
             return _make_override_advice(
                 sweepy_advice,
                 action_type="rest",

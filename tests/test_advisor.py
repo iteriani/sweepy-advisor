@@ -1249,7 +1249,7 @@ class AdvisorTests(unittest.TestCase):
             self.assertEqual(summary_row["races"]["wins"], 1)
             self.assertIn("sweepy_training", summary_row["tag_stats"])
 
-            # Verify venus_race mandatory guard & agy_smart gate
+            # Verify venus_race mandatory guard, evolve skip, T77 HARD HOLD Wit > Rest, and Slot 8 trailing Red guard
             sb_smart = SecondBrain(mode="agy_smart", agy_binary="fake-agy", log_dir=log_dir)
             gm_race_adv = Advice(category="race", headline="ENTER GRAND MASTERS RACE", action={"kind": "venus_race"})
             bad_ind = {"source": "agy_smart", "action": {"kind": "training", "facility": "power", "command_id": 102}, "label": "TRAIN POWER", "reason": "bad", "latency_ms": 10}
@@ -1257,6 +1257,64 @@ class AdvisorTests(unittest.TestCase):
             self.assertEqual(out_gm.category, "race")
             self.assertTrue(sb_smart.should_postcheck_sweepy(Advice(category="race", headline="ENTER RACE: G3", action={"kind": "race", "mandatory": False}), after_t17))
             self.assertFalse(sb_smart.should_postcheck_sweepy(gm_race_adv, after_t17))
+
+            # Evolve screen must be skipped without overriding
+            ev_adv = Advice(category="evolve", headline="CONFIRM SKILL EVOLUTION", action={})
+            out_ev, note_ev = sb_smart.reconcile(ev_adv, {}, bad_ind, after_t17, mdb)
+            self.assertEqual(out_ev.category, "evolve")
+            self.assertEqual(note_ev, "")
+
+            # T77 HARD HOLD at low energy (27/104): must pick Wit (10% fail) instead of REST!
+            state_t77 = {
+                "chara_info": {"scenario_id": 5, "turn": 77, "vital": 27, "max_vital": 104},
+                "home_info": {
+                    "command_info_array": [
+                        {"command_id": 101, "failure_rate": 49, "params_inc_dec_info_array": [{"target_type": 1, "value": 16}]},
+                        {"command_id": 106, "failure_rate": 10, "params_inc_dec_info_array": [{"target_type": 5, "value": 23}, {"target_type": 30, "value": 8}]},
+                    ]
+                },
+                "venus_data_set": {
+                    "venus_chara_info_array": [{"chara_id": 9040, "venus_level": 3}],
+                    "venus_spirit_active_effect_info_array": [],
+                    "spirit_info_array": [{"spirit_num": 15, "spirit_id": 9040}],
+                },
+            }
+            sw_pop77 = Advice(category="wisdom", headline="ACTIVATE GODDESS WISDOM", action={"kind": "wisdom"})
+            out_77, _ = sb_smart.reconcile(sw_pop77, {}, None, state_t77, mdb)
+            self.assertEqual(out_77.category, "training")
+            self.assertEqual(out_77.highlight_facility, "wiz")
+
+            # T66 Slot 8 (7/8) when Red trails Blue 2-3: Rule 4 must NOT force Power over stronger Guts just for a 50/50 tie!
+            state_t66 = {
+                "chara_info": {"scenario_id": 5, "turn": 66, "vital": 99, "max_vital": 104},
+                "home_info": {
+                    "command_info_array": [
+                        {"command_id": 103, "failure_rate": 0, "params_inc_dec_info_array": [{"target_type": 4, "value": 43}, {"target_type": 30, "value": 14}]},
+                        {"command_id": 102, "failure_rate": 0, "params_inc_dec_info_array": [{"target_type": 3, "value": 32}, {"target_type": 30, "value": 8}]},
+                    ]
+                },
+                "venus_data_set": {
+                    "venus_chara_info_array": [{"chara_id": 9040, "venus_level": 3}],
+                    "venus_spirit_active_effect_info_array": [],
+                    "spirit_info_array": [
+                        {"spirit_num": 1, "spirit_id": 1},
+                        {"spirit_num": 2, "spirit_id": 2},
+                        {"spirit_num": 3, "spirit_id": 17},
+                        {"spirit_num": 4, "spirit_id": 9},
+                        {"spirit_num": 5, "spirit_id": 10},
+                        {"spirit_num": 6, "spirit_id": 11},
+                        {"spirit_num": 7, "spirit_id": 18},
+                    ],
+                    "venus_chara_command_info_array": [
+                        {"command_id": 103, "spirit_id": 9},   # Blue
+                        {"command_id": 102, "spirit_id": 3},   # Red
+                    ],
+                },
+            }
+            sw_gut66 = Advice(category="training", headline="TRAIN GUTS", highlight_facility="guts", action={"kind": "training", "facility": "guts"})
+            out_66, _ = sb_smart.reconcile(sw_gut66, {}, None, state_t66, mdb)
+            self.assertEqual(out_66.highlight_facility, "guts")
+
             sb_smart.close()
             sb.close()
         finally:

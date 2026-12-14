@@ -38,9 +38,9 @@ _CURATED_EVENT_CARDS: dict[str, dict[int, dict[str, str]]] = {
         2: {"energy": "", "stats": "SP +35", "hints": "", "conditions": ""},
     },
     "A Change of Pace with the Goddesses": {
-        0: {"energy": "", "stats": "+1 RED Fragment (Darley), minor SP/stat", "hints": "", "conditions": "+[Pure Passion]"},
-        1: {"energy": "", "stats": "+1 BLUE Fragment (Godolphin), minor stat/SP", "hints": "", "conditions": "+[Pure Passion]"},
-        2: {"energy": "", "stats": "+1 YELLOW Fragment (Byerley), minor stat/SP", "hints": "", "conditions": "+[Pure Passion]"},
+        0: {"energy": "", "stats": "+1 RED Fragment (Darley), SP +4~9 (0 frags if 8/8 or Burst active)", "hints": "", "conditions": "+[Pure Passion]"},
+        1: {"energy": "", "stats": "+1 BLUE Fragment (Godolphin), Spd +4 (0 frags if 8/8 or Burst active)", "hints": "", "conditions": "+[Pure Passion]"},
+        2: {"energy": "", "stats": "+1 YELLOW Fragment (Byerley), Sta +4 (0 frags if 8/8 or Burst active)", "hints": "", "conditions": "+[Pure Passion]"},
     },
     "Dance Lesson": {
         0: {"energy": "", "stats": "+10 to 1 trainee stat (option A)", "hints": "", "conditions": ""},
@@ -71,8 +71,12 @@ _CURATED_EVENT_CARDS: dict[str, dict[int, dict[str, str]]] = {
         1: {"energy": "", "stats": "-20 failed stat, Mood -2 + Practice Poor OR heal (RNG)", "hints": "", "conditions": ""},
     },
     "Mystery Fortune Ritual!": {
-        0: {"energy": "", "stats": "1 random stat +4~+7 (NOT all stats)", "hints": "", "conditions": ""},
+        0: {"energy": "", "stats": "All Stats +7 (+35 total)", "hints": "", "conditions": ""},
         1: {"energy": "Energy +5", "stats": "", "hints": "", "conditions": ""},
+    },
+    "White Temptation": {
+        0: {"energy": "Energy +10", "stats": "SP +5 (safe)", "hints": "", "conditions": ""},
+        1: {"energy": "Energy +30", "stats": "SP +10 (risk: Slow Metabolism)", "hints": "", "conditions": ""},
     },
     "Fortune Favors the Friends!": {
         0: {"energy": "", "stats": "1 random stat +5~+8 (NOT all stats)", "hints": "", "conditions": ""},
