@@ -347,7 +347,11 @@ EXPERT STRATEGY & USER PRIORITIES (HIGHEST PRIORITY FIRST):
    - Once Ancestors dates unlock: prefer Ancestors dates ("outing") + Wit clicks over Rest (only 1-2 Rests per run).
    - Save Ancestors Date #2 (Godolphin, heals ALL negative statuses) until after Date #1 (Darley, +45 energy/+24 SP) & Date #3 (Byerley, +32 energy/+4 max energy) unless curing an active debuff.
    - Cannot date during Summer (T37-40, T61-64) — keep energy healthy going into Summer!
-   - On dead turns (no rainbows / bad fragments), clicking Ancestors to gamble on post-training passion (+1 chosen color + 2-5 rainbow turns) usually beats random voluntary races.
+   - ANCESTORS & PURE PASSION (`ancestors_facility`, `ancestors_passion_active`, `has_ancestors`):
+     * Every Ancestors rainbow click grants an **extra fragment token**, massively accelerating Wisdom bursts!
+     * When `ancestors_passion_active == false`: clicking `ancestors_facility` (`has_ancestors: true`) is a major priority on mediocre/dead turns specifically to proc Pure Passion (+1 chosen color fragment + 2-5 turns of Ancestors rainbowing on any facility for extra tokens!).
+     * When `ancestors_passion_active == true`: clicking `ancestors_facility` gives an Ancestors rainbow + extra fragment token (huge economy value even on moderate raw stats!).
+     * Under Blue Burst, clicking `ancestors_facility` GUARANTEES the Ancestors post-training proc!
 5. STAT PACING BENCHMARKS (Caps: 1500/1400/1500/1300/1300):
    - End of Y1 (T24): ~400/300/300/250/300 | End of Y2 (T48): ~900+ Spd / 600 / 600 / 500 / 600 | End of Y3 (T72): ~1350/850/850/600/850.
    - Keep Speed on pace (>=900 by T48); don't let Guts outpace Speed if Speed is lagging.
@@ -667,9 +671,33 @@ def _extract_other_command_shards(command_shards: dict[int, dict[str, Any]]) -> 
     return out
 
 
+_ANCESTORS_SUPPORT_CARD_ID = 30137
+_ANCESTORS_PASSION_EFFECT_ID = 102
+
+
+def _detect_ancestors_state(state: dict[str, Any]) -> tuple[int | None, bool]:
+    """Return (ancestors_partner_pos_1_to_6, pure_passion_active) from chara_info."""
+    chara = state.get("chara_info") if isinstance(state.get("chara_info"), dict) else {}
+    anc_pos: int | None = None
+    for idx, card in enumerate(chara.get("support_card_array") or [], start=1):
+        if not isinstance(card, dict):
+            continue
+        scid = int(card.get("support_card_id") or 0)
+        if scid == _ANCESTORS_SUPPORT_CARD_ID:
+            pos = int(card.get("position") or idx)
+            anc_pos = pos if pos > 0 else idx
+            break
+    eff_ids = {
+        int(x) for x in (chara.get("chara_effect_id_array") or [])
+        if isinstance(x, int) and not isinstance(x, bool)
+    }
+    return anc_pos, (_ANCESTORS_PASSION_EFFECT_ID in eff_ids)
+
+
 def _extract_facility_table(state: dict[str, Any], command_shards: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
     stat_names = {1: "Spd", 2: "Sta", 3: "Pow", 4: "Gut", 5: "Wit"}
     cmd_map = {101: "speed", 601: "speed", 105: "stamina", 602: "stamina", 102: "power", 603: "power", 103: "guts", 604: "guts", 106: "wiz", 605: "wiz"}
+    anc_pos, _ = _detect_ancestors_state(state)
     eval_by_partner: dict[int, int] = {}
     chara = state.get("chara_info") if isinstance(state.get("chara_info"), dict) else {}
     for row in chara.get("evaluation_info_array") or []:
@@ -721,6 +749,8 @@ def _extract_facility_table(state: dict[str, Any], command_shards: dict[int, dic
             "partner_ids": partner_ids,
             "shard": shard,
         }
+        if anc_pos is not None and anc_pos in partner_ids:
+            row_obj["has_ancestors"] = True
         if friendships:
             row_obj["partner_bonds"] = friendships
         rows.append(row_obj)
@@ -929,6 +959,11 @@ class SecondBrain:
                 tags.append(f"slot{next_slot}_open")
             if pyramid.get("red_locked"):
                 tags.append("red_locked")
+            anc_pos, passion_on = _detect_ancestors_state(state)
+            if anc_pos is not None and not passion_on:
+                facs_chk = _extract_facility_table(state, {})
+                if any(f.get("has_ancestors") for f in facs_chk):
+                    tags.append("ancestors_no_passion")
 
         return tags
 
@@ -2017,6 +2052,7 @@ class SecondBrain:
     ) -> dict[str, Any]:
         chara = state.get("chara_info") if isinstance(state.get("chara_info"), dict) else {}
         anchor, turns_to_anchor = next_red_anchor(turn)
+        _anc_pos, passion_active = _detect_ancestors_state(state)
         ctx: dict[str, Any] = {
             "trainee": mdb.card_name(chara.get("card_id")),
             "scenario": "Grand Masters" if scen_id == 5 else "Grand Live",
@@ -2027,6 +2063,7 @@ class SecondBrain:
             "energy": f"{chara.get('vital', 0)}/{chara.get('max_vital', 100)}",
             "mood": int(chara.get("motivation") or 3),
             "sp": int(chara.get("skill_point") or 0),
+            "ancestors_passion_active": passion_active,
             "stats": {
                 "spd": f"{chara.get('speed', 0)}/{chara.get('max_speed', 1500)}",
                 "sta": f"{chara.get('stamina', 0)}/{chara.get('max_stamina', 1400)}",
@@ -2062,6 +2099,9 @@ class SecondBrain:
             ctx["facilities"] = _extract_facility_table(state, cmd_shards)
         else:
             ctx["facilities"] = _extract_facility_table(state, {})
+        anc_fac = next((f["facility"] for f in ctx["facilities"] if f.get("has_ancestors")), None)
+        if anc_fac is not None:
+            ctx["ancestors_facility"] = anc_fac
 
         if event_view and event_view.get("choices"):
             ctx["active_event"] = event_view
@@ -2097,6 +2137,8 @@ class SecondBrain:
         anchor, turns_to_anchor = next_red_anchor(turn)
         cmd_shards = pyramid.get("command_shards") or {} if pyramid else {}
         facs = _extract_facility_table(state, cmd_shards)
+        _anc_pos, passion_active = _detect_ancestors_state(state)
+        anc_fac = next((f["facility"] for f in facs if f.get("has_ancestors")), None)
         has_event = bool(event_view and event_view.get("choices"))
         any_fac_enabled = any(f.get("enabled", True) for f in facs) if facs else True
         mandatory_race_turn = (not has_event) and bool(facs) and (not any_fac_enabled)
@@ -2128,6 +2170,8 @@ class SecondBrain:
             "energy": f"{chara.get('vital', 0)}/{chara.get('max_vital', 100)}",
             "mood": int(chara.get("motivation") or 3),
             "sp": int(chara.get("skill_point") or 0),
+            "ancestors_passion_active": passion_active,
+            "ancestors_facility": anc_fac,
             "stats": {
                 "spd": f"{chara.get('speed', 0)}/{chara.get('max_speed', 1500)}",
                 "sta": f"{chara.get('stamina', 0)}/{chara.get('max_stamina', 1400)}",
