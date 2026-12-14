@@ -529,6 +529,17 @@ class AdvisorOverlay(tk.Tk):
         )
         self.btn_mode.pack(side="left", padx=(4, 6))
 
+        self.btn_second_brain = tk.Button(
+            toolbar,
+            text="",
+            command=self._cycle_second_brain,
+            bd=0,
+            font=("Consolas", 8, "bold"),
+            padx=8,
+            pady=2,
+        )
+        self.btn_second_brain.pack(side="left", padx=(0, 6))
+
         tk.Button(
             toolbar,
             text="Re-ask Now",
@@ -712,6 +723,7 @@ class AdvisorOverlay(tk.Tk):
         self.log_box.pack(fill="x", padx=10, pady=(0, 8))
 
         self._refresh_mode_ui()
+        self._refresh_second_brain_ui()
         self._refresh_autoplay_ui()
 
     def get_screen_rect(self) -> Rect | None:
@@ -780,6 +792,42 @@ class AdvisorOverlay(tk.Tk):
     def _toggle_advise_skills(self) -> None:
         self.engine.update_config(advise_skills=self.skills_var.get())
         self.engine.reask_now()
+
+    def _cycle_second_brain(self) -> None:
+        order = ("gemini", "rules", "off")
+        cur = str(self.config.data.get("second_brain_mode") or "gemini").lower()
+        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "rules"
+        self.engine.update_config(second_brain_mode=nxt)
+        self._refresh_second_brain_ui()
+        self._append_log(f"2nd Brain -> {nxt.upper()}")
+        self.engine.reask_now()
+
+    def _refresh_second_brain_ui(self) -> None:
+        mode = str(self.config.data.get("second_brain_mode") or "gemini").lower()
+        if mode == "gemini":
+            self.btn_second_brain.configure(
+                text="2ND BRAIN: GEMINI",
+                bg="#4a2c6b",
+                fg="#d6a2ff",
+                activebackground="#5f398a",
+                activeforeground="white",
+            )
+        elif mode == "rules":
+            self.btn_second_brain.configure(
+                text="2ND BRAIN: RULES",
+                bg="#134e4a",
+                fg="#55efc4",
+                activebackground="#1d6d68",
+                activeforeground="white",
+            )
+        else:
+            self.btn_second_brain.configure(
+                text="2ND BRAIN: OFF",
+                bg="#21262d",
+                fg="#8b949e",
+                activebackground="#30363d",
+                activeforeground="white",
+            )
 
     def _toggle_mode(self) -> None:
         cur = str(self.config.data.get("mode") or "scoremaxxer")

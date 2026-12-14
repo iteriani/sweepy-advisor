@@ -35,6 +35,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--autoplay", action="store_true", help="Start with experimental UI Autoplay enabled (F8 toggles)")
     parser.add_argument("--dry-run", action="store_true", help="Autoplay logs target coordinates without clicking")
     parser.add_argument("--preview-targets", action="store_true", help="Capture game window with click targets and exit")
+    parser.add_argument("--second-brain", type=str, default=None, choices=("gemini", "rules", "off"), help="Second Brain mode (default: gemini)")
+    parser.add_argument("--gemini-model", type=str, default=None, help="Gemini model for Second Brain (default: gemini-3.5-flash-lite)")
     parser.add_argument("--cli", action="store_true", help="Run in terminal-only mode without the Tkinter overlay")
     parser.add_argument("--config", type=str, default=None, help="Custom path for config.json")
     return parser
@@ -178,6 +180,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         patch["burn_clocks"] = True
     if args.dry_run:
         patch["autoplay_dry_run"] = True
+    if args.second_brain:
+        patch["second_brain_mode"] = args.second_brain
+    if args.gemini_model:
+        patch["second_brain_model"] = args.gemini_model
     if args.mode:
         patch["mode"] = normalize_model_mode(args.mode)
     if args.parent_config or args.parent_preset:

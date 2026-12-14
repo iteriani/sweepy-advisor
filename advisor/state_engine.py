@@ -18,6 +18,7 @@ from advisor.mdb import MasterDB
 from advisor.outcomes import OutcomeTracker
 from advisor.parent_catalog import ParentCatalog
 from advisor.race_binary import decode_player_rank
+from advisor.second_brain import SecondBrain
 from advisor.skill_shop import terminal_skill_bundle
 from advisor.stripper import strip_career_state
 
@@ -182,6 +183,11 @@ class AdvisorEngine:
         self._brain_factory = brain_factory
         self.outcomes = OutcomeTracker(mdb, path=outcomes_path)
         self.parent_catalog = ParentCatalog()
+        self.second_brain = SecondBrain(
+            mode=str(config.data.get("second_brain_mode") or "gemini"),
+            api_key=str(config.data.get("gemini_api_key") or ""),
+            model=str(config.data.get("second_brain_model") or "gemini-2.5-flash"),
+        )
 
         self._lock = threading.RLock()
         self._brain: BrainClient | None = None
@@ -253,6 +259,12 @@ class AdvisorEngine:
             with self._lock:
                 self._rejected_skills.clear()
         self.config.update(**patch)
+        if any(k in patch for k in ("second_brain_mode", "gemini_api_key", "second_brain_model")):
+            self.second_brain.configure(
+                mode=self.config.data.get("second_brain_mode"),
+                api_key=self.config.data.get("gemini_api_key"),
+                model=self.config.data.get("second_brain_model"),
+            )
         if needs_brain:
             self._rebuild_brain()
             self.check_brain_async()
@@ -1157,6 +1169,33 @@ class AdvisorEngine:
                 }
 
             adv = format_decision(decision, state_snapshot, self.mdb, burn_clocks=burn_clocks)
-            self._set_advice_locked(adv)
+            ev_view_snap = dict(self._last_event_view) if isinstance(self._last_event_view, dict) else None
+            use_llm_preview = self.second_brain.has_llm_ready() and adv.category not in ("continue", "searching", "error", "finish", "info")
+            if use_llm_preview:
+                self._emit(
+                    "advice",
+                    advice=Advice(
+                        category="searching",
+                        headline=f"SWEEPY: {adv.headline}",
+                        subline="Consulting Gemini 2nd Brain...",
+                    ),
+                )
+
+        # Stage 2: Second Brain review (outside self._lock so network I/O never blocks Frida)
+        final_adv, sb_log = self.second_brain.review(
+            adv,
+            decision,
+            state_snapshot,
+            self.mdb,
+            event_view=ev_view_snap,
+            cancel_event=cancel_ev,
+        )
+
+        with self._lock:
+            if _is_stale():
+                return
+            self._set_advice_locked(final_adv)
             self._emit("brain_status", status="ready", detail=f"T{turn} OK")
-            self._emit("log", message=f"T{turn}: {adv.headline}" + (f" — {adv.subline}" if adv.subline else ""))
+            self._emit("log", message=f"T{turn}: {final_adv.headline}" + (f" — {final_adv.subline}" if final_adv.subline else ""))
+            if sb_log:
+                self._emit("log", message=f"T{turn}: [{sb_log}]")

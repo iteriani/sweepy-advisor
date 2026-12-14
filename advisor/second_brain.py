@@ -1,0 +1,795 @@
+from __future__ import annotations
+
+import json
+import os
+import threading
+from typing import Any
+
+from advisor.formatter import Advice, COMMAND_LABELS
+from advisor.mdb import MasterDB
+
+# Mapping from single_mode_venus_spirit_group in master.mdb
+# 1..6 -> 9040 (Red / Darley Arabian)
+# 9..14 -> 9041 (Blue / Godolphin Barb)
+# 17..22 -> 9042 (Yellow / Byerley Turk)
+_BONUS_STAT_NAMES: dict[int, str] = {
+    1: "Spd",
+    2: "Sta",
+    3: "Pow",
+    4: "Gut",
+    5: "Wit",
+    6: "SP",
+}
+
+_GODDESS_COLOR_BY_CHARA: dict[int, str] = {
+    9040: "Red",
+    9041: "Blue",
+    9042: "Yellow",
+}
+
+_FACILITY_CMD_ID: dict[str, int] = {
+    "speed": 101,
+    "stamina": 105,
+    "power": 102,
+    "guts": 103,
+    "wiz": 106,
+}
+
+_RED_ANCHOR_TURNS: tuple[int, ...] = (48, 72, 78)
+
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+SECOND_BRAIN_SYSTEM_PROMPT = """\
+You are the Second Brain for Umamusume: Pretty Derby (Grand Masters & Grand Live).
+Sweepy (an RL neural search bot) has already proposed a move. Your job is to review
+Sweepy's move using expert Grand Masters minmaxxer strategy (Victoria Frontier + EGoose)
+and the user's explicit priorities.
+
+DEFAULT BEHAVIOR:
+- Respect Sweepy's statistical value search by default and output verdict="agree" whenever
+  Sweepy's move is reasonable. ONLY output verdict="override" when there is a clear,
+  concrete strategic mistake!
+
+EXPERT RULES & USER PRIORITIES (HIGHEST PRIORITY FIRST):
+1. SENIOR YEAR NEW YEAR EVENT ("New Year's Shrine Visit", Turn 49):
+   - ALWAYS pick the SP option (Choice #3, +35 SP) over All Stats (Choice #2) or Energy!
+   - If Sweepy picked Stats or Energy, OVERRIDE to Choice #3.
+2. AIM FOR RED BURST (Darley Arabian) AT CLASSIC LATE DEC (T48), SENIOR LATE DEC (T72), AND GRAND MASTERS FINAL (T78):
+   - Red gives +50 Energy + 35% Race Bonus on End-of-Year races (+ Arima Kinen on T72!) and the Grand Masters Final (T78).
+   - Anchor schedule: Early Oct (T43 Classic / T67 Senior) and Post-Senior (T73) start locking RED in bottom-row slot 1 or slot 5 (slots 1 & 5 decide burst color; if different, majority wins; tie is 50/50).
+   - If a RED burst is ALREADY READY on T46-47, T70-71, or T76-77 and Sweepy tries to pop Red early ("wisdom"), OVERRIDE to HOLD Red and pick the best training/rest instead (unless energy is dangerously low and no safe move exists).
+   - If a RED burst is READY on T48, T72, or T78 and Sweepy tries to enter the race without popping Red first, OVERRIDE to "wisdom" (activate Darley Arabian first!).
+   - During T43-47, T67-71, and T73-77, if Red is NOT yet locked (slots 1..8 don't guarantee Red) and we can take a decent RED-shard training/rest/outing or Red choice on a Goddess/Ancestor shard event (especially for slot 1 or slot 5!), prefer locking Red over a marginally higher non-Red training.
+3. GODDESS BURST HIERARCHY:
+   - Red (+50 energy + 35% race bonus) and Blue (hints + 20-25 SP per support head) are much stronger than Yellow (all-rainbow).
+   - Yellow is the weakest/least consistent burst (only strong with 3+ rainbows on a non-Speed/Wit sub-training). Never hold Yellow across Summer if it ruins Red pacing.
+4. YEAR 1 PACING (T1-24):
+   - Go fast (aim for 3.5+ bursts in Year 1). Don't override Sweepy's Year 1 training unless clearly broken.
+5. NEVER recommend buying skills (user handles skills manually).
+6. For mandatory races (when Sweepy says race with mandatory=true), do NOT override to training (you can only override to "wisdom" to pop a ready Red burst BEFORE the race!).
+
+OUTPUT FORMAT (strict JSON object, no markdown):
+{
+  "verdict": "agree" or "override",
+  "action_type": "keep" | "training" | "rest" | "outing" | "infirmary" | "wisdom" | "event" | "race",
+  "facility": "speed" | "stamina" | "power" | "guts" | "wiz" | null,
+  "choice_slot": integer 1..6 or null,
+  "reason": "Short, concrete 1-sentence reason (max 95 chars)"
+}
+If verdict is "agree", set action_type="keep", facility=null, choice_slot=null.
+"""
+
+
+def spirit_id_to_color_stat(spirit_id: int) -> tuple[str | None, str | None]:
+    sid = int(spirit_id or 0)
+    if sid in _GODDESS_COLOR_BY_CHARA:
+        return _GODDESS_COLOR_BY_CHARA[sid], None
+    if 1 <= sid <= 8:
+        return "Red", _BONUS_STAT_NAMES.get(sid)
+    if 9 <= sid <= 16:
+        return "Blue", _BONUS_STAT_NAMES.get(sid - 8)
+    if 17 <= sid <= 24:
+        return "Yellow", _BONUS_STAT_NAMES.get(sid - 16)
+    return None, None
+
+
+def turn_calendar_label(turn: int) -> str:
+    t = int(turn or 0)
+    if t <= 0:
+        return "Unknown"
+    if t <= 12:
+        return f"Junior Year Pre-Debut (T{t})"
+    if t <= 24:
+        m = 6 + (t - 13) // 2  # Jul..Dec
+        half = "Early" if (t - 13) % 2 == 0 else "Late"
+        return f"Junior Year {_MONTHS[m]} {half} (T{t})"
+    if t <= 48:
+        m = (t - 25) // 2
+        half = "Early" if (t - 25) % 2 == 0 else "Late"
+        return f"Classic Year {_MONTHS[m]} {half} (T{t})"
+    if t <= 72:
+        m = (t - 49) // 2
+        half = "Early" if (t - 49) % 2 == 0 else "Late"
+        return f"Senior Year {_MONTHS[m]} {half} (T{t})"
+    if t <= 77:
+        return f"Grand Masters Finale Prep {t - 72}/5 (T{t})"
+    return f"Grand Masters Final (T{t})"
+
+
+def next_red_anchor(turn: int) -> tuple[int, int]:
+    t = int(turn or 0)
+    for anchor in _RED_ANCHOR_TURNS:
+        if t <= anchor:
+            return anchor, anchor - t
+    return 78, 0
+
+
+def parse_gm_pyramid(state: dict[str, Any]) -> dict[str, Any]:
+    venus = state.get("venus_data_set")
+    if not isinstance(venus, dict):
+        return {}
+
+    levels = {"Red": 0, "Blue": 0, "Yellow": 0}
+    for row in venus.get("venus_chara_info_array") or []:
+        if isinstance(row, dict):
+            col = _GODDESS_COLOR_BY_CHARA.get(int(row.get("chara_id") or 0))
+            if col:
+                levels[col] = int(row.get("venus_level") or 0)
+
+    active_goddess: str | None = None
+    for eff in venus.get("venus_spirit_active_effect_info_array") or []:
+        if isinstance(eff, dict):
+            col = _GODDESS_COLOR_BY_CHARA.get(int(eff.get("chara_id") or 0))
+            if col:
+                active_goddess = col
+                break
+
+    bottom_slots: dict[int, dict[str, Any]] = {}
+    apex_color: str | None = None
+    for sp in venus.get("spirit_info_array") or []:
+        if not isinstance(sp, dict):
+            continue
+        snum = int(sp.get("spirit_num") or 0)
+        sid = int(sp.get("spirit_id") or 0)
+        col, stat = spirit_id_to_color_stat(sid)
+        if 1 <= snum <= 8 and col:
+            bottom_slots[snum] = {"color": col, "stat": stat or "?"}
+        elif snum == 15 and col:
+            apex_color = col
+
+    counts = {"Red": 0, "Blue": 0, "Yellow": 0}
+    for slot in bottom_slots.values():
+        counts[slot["color"]] += 1
+
+    slot1 = bottom_slots.get(1, {}).get("color")
+    slot5 = bottom_slots.get(5, {}).get("color")
+
+    # Determine projected/ready burst color using Victoria Frontier's exact rule:
+    # Slots 1 & 5 set the two candidate colors; if same -> locked; if different -> majority wins (tie = 50/50).
+    projected = "Unknown"
+    if apex_color:
+        projected = apex_color
+    elif slot1 and slot5:
+        if slot1 == slot5:
+            projected = f"{slot1} (locked)"
+        else:
+            c1, c5 = counts[slot1], counts[slot5]
+            if c1 > c5:
+                projected = f"{slot1} (leading {c1}-{c5} vs {slot5})"
+            elif c5 > c1:
+                projected = f"{slot5} (leading {c5}-{c1} vs {slot1})"
+            else:
+                projected = f"50/50 {slot1}/{slot5} ({c1}-{c5})"
+    elif slot1:
+        projected = f"{slot1} (slot 1 set, slot 5 open)"
+
+    ready_burst: str | None = None
+    if not active_goddess and (apex_color or len(bottom_slots) >= 8):
+        if apex_color:
+            ready_burst = apex_color
+        elif slot1 and slot5:
+            if slot1 == slot5:
+                ready_burst = slot1
+            elif counts[slot1] > counts[slot5]:
+                ready_burst = slot1
+            elif counts[slot5] > counts[slot1]:
+                ready_burst = slot5
+
+    # Extract per-command shard offers on the current turn if present in venus_data_set
+    command_shards: dict[int, dict[str, Any]] = {}
+    for _k, val in venus.items():
+        if not isinstance(val, list):
+            continue
+        for row in val:
+            if not isinstance(row, dict):
+                continue
+            cid = row.get("command_id")
+            sid = row.get("spirit_id")
+            if cid is not None and sid is not None:
+                col, stat = spirit_id_to_color_stat(int(sid))
+                if col:
+                    command_shards[int(cid)] = {
+                        "color": col,
+                        "stat": stat or "?",
+                        "double": bool(row.get("is_boost") or row.get("boost_flag") or int(row.get("spirit_num") or 1) >= 2),
+                    }
+
+    return {
+        "levels": levels,
+        "active_goddess": active_goddess,
+        "bottom_count": len(bottom_slots),
+        "bottom_slots": bottom_slots,
+        "counts": counts,
+        "slot1": slot1,
+        "slot5": slot5,
+        "projected_burst": projected,
+        "ready_burst": ready_burst,
+        "red_locked": bool(slot1 == "Red" and slot5 == "Red") or ready_burst == "Red",
+        "command_shards": command_shards,
+    }
+
+
+def _extract_facility_table(state: dict[str, Any], command_shards: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
+    stat_names = {1: "Spd", 2: "Sta", 3: "Pow", 4: "Gut", 5: "Wit"}
+    cmd_map = {101: "speed", 601: "speed", 105: "stamina", 602: "stamina", 102: "power", 603: "power", 103: "guts", 604: "guts", 106: "wiz", 605: "wiz"}
+    rows: list[dict[str, Any]] = []
+    cmd_arr = (
+        (state.get("home_info") or {}).get("command_info_array")
+        or (state.get("venus_data_set") or {}).get("command_info_array")
+        or []
+    )
+    if not isinstance(cmd_arr, list):
+        return rows
+    for cmd in cmd_arr:
+        if not isinstance(cmd, dict):
+            continue
+        cid = int(cmd.get("command_id") or 0)
+        if cid not in cmd_map:
+            continue
+        gains: dict[str, int] = {}
+        sp = 0
+        energy = 0
+        for item in cmd.get("params_inc_dec_info_array") or []:
+            if not isinstance(item, dict):
+                continue
+            t = int(item.get("target_type") or 0)
+            v = int(item.get("value") or 0)
+            if t in stat_names and v:
+                gains[stat_names[t]] = gains.get(stat_names[t], 0) + v
+            elif t == 30:
+                sp += v
+            elif t == 10:
+                energy += v
+        shard = command_shards.get(cid)
+        rows.append({
+            "facility": cmd_map[cid],
+            "command_id": cid,
+            "gains": gains,
+            "total_stat": sum(gains.values()),
+            "sp": sp,
+            "energy": energy,
+            "fail_pct": int(cmd.get("failure_rate") or 0),
+            "partners": len(cmd.get("training_partner_array") or []),
+            "shard": shard,
+        })
+    return rows
+
+
+def _make_override_advice(
+    original: Advice,
+    *,
+    action_type: str,
+    facility: str | None,
+    choice_slot: int | None,
+    reason: str,
+    state: dict[str, Any],
+    event_view: dict[str, Any] | None,
+    source_tag: str,
+) -> Advice | None:
+    """Build a properly typed Advice object for a Second Brain override."""
+    sweepy_ref = f"Sweepy said: {original.headline}"
+
+    if action_type == "event" and choice_slot is not None and 1 <= int(choice_slot) <= 6:
+        slot = int(choice_slot)
+        ev_name = (event_view or {}).get("event_name") or "Active Event"
+        choice_count = len((event_view or {}).get("choices") or []) or int((original.action or {}).get("choice_count") or 3)
+        return Advice(
+            category="event",
+            headline=f"⚡ PICK CHOICE #{slot}",
+            subline=f"[{source_tag}] {reason}  |  {sweepy_ref} ({ev_name})",
+            highlight_choice_slot=slot,
+            raw_op=f"second_brain:event:{slot}",
+            action={"kind": "event", "choice_slot": slot, "choice_count": choice_count},
+        )
+
+    if action_type == "wisdom":
+        return Advice(
+            category="wisdom",
+            headline="⚡ ACTIVATE DARLEY ARABIAN (RED)",
+            subline=f"[{source_tag}] {reason}  |  {sweepy_ref}",
+            raw_op="second_brain:wisdom",
+            action={"kind": "wisdom", "goddess": "Darley Arabian (Red)"},
+        )
+
+    if action_type == "training" and facility in _FACILITY_CMD_ID:
+        cid = _FACILITY_CMD_ID[facility]
+        headline, _cat, fac_key = COMMAND_LABELS[cid]
+        return Advice(
+            category="training",
+            headline=f"⚡ {headline}",
+            subline=f"[{source_tag}] {reason}  |  {sweepy_ref}",
+            highlight_facility=fac_key,
+            raw_op=f"second_brain:training:{facility}",
+            action={"kind": "training", "command_id": cid, "facility": fac_key},
+        )
+
+    if action_type == "rest":
+        return Advice(
+            category="rest",
+            headline="⚡ REST",
+            subline=f"[{source_tag}] {reason}  |  {sweepy_ref}",
+            raw_op="second_brain:rest",
+            action={"kind": "rest", "command_id": 701},
+        )
+
+    if action_type == "outing":
+        return Advice(
+            category="outing",
+            headline="⚡ RECREATION / OUTING",
+            subline=f"[{source_tag}] {reason}  |  {sweepy_ref}",
+            raw_op="second_brain:outing",
+            action={"kind": "outing", "command_id": 301},
+        )
+
+    if action_type == "infirmary":
+        return Advice(
+            category="infirmary",
+            headline="⚡ INFIRMARY",
+            subline=f"[{source_tag}] {reason}  |  {sweepy_ref}",
+            raw_op="second_brain:infirmary",
+            action={"kind": "infirmary", "command_id": 801},
+        )
+
+    return None
+
+
+class SecondBrain:
+    """
+    Two-tier Second Brain that reviews Sweepy's recommendation:
+      1. Fast deterministic Grand Masters minmaxxer rules (Senior New Year -> SP,
+         Pop Red on T48/T72/T78 before racing, Hold Red on T46-47/T70-71/T76-77).
+      2. Live Gemini API review (`gemini-2.5-flash`) with full pyramid/facility/event
+         context and Victoria Frontier + EGoose strategy.
+    """
+
+    def __init__(
+        self,
+        *,
+        mode: str = "gemini",
+        api_key: str = "",
+        model: str = "gemini-3.5-flash-lite",
+    ) -> None:
+        self._lock = threading.RLock()
+        self.mode = self._norm_mode(mode)  # "gemini" | "rules" | "off"
+        self.api_key = str(api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+        self.model = str(model or "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+        self._client: Any = None
+        self._llm_exhausted: bool = False
+
+    @staticmethod
+    def _norm_mode(raw: Any) -> str:
+        val = str(raw or "gemini").strip().lower()
+        return val if val in ("gemini", "rules", "off") else "gemini"
+
+    def configure(self, *, mode: str | None = None, api_key: str | None = None, model: str | None = None) -> None:
+        with self._lock:
+            if mode is not None:
+                self.mode = self._norm_mode(mode)
+                self._llm_exhausted = False
+            if api_key is not None:
+                new_key = str(api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+                if new_key != self.api_key:
+                    self.api_key = new_key
+                    self._client = None
+                    self._llm_exhausted = False
+            if model is not None:
+                self.model = str(model or "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+                self._llm_exhausted = False
+
+    def _get_client(self) -> Any:
+        with self._lock:
+            if not self.api_key:
+                return None
+            if self._client is None:
+                from google import genai
+                self._client = genai.Client(api_key=self.api_key)
+            return self._client
+
+    def has_llm_ready(self) -> bool:
+        with self._lock:
+            return self.mode == "gemini" and bool(self.api_key) and not self._llm_exhausted
+
+    def review(
+        self,
+        sweepy_advice: Advice,
+        decision: dict[str, Any],
+        state: dict[str, Any],
+        mdb: MasterDB,
+        *,
+        event_view: dict[str, Any] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[Advice, str]:
+        """
+        Review Sweepy's Advice. Returns (final_advice, log_summary).
+        """
+        with self._lock:
+            mode = self.mode
+        if mode == "off":
+            return sweepy_advice, ""
+
+        # Skip non-strategic / terminal / mid-race screens
+        if sweepy_advice.category in ("continue", "searching", "error", "finish", "info"):
+            return sweepy_advice, ""
+
+        chara = state.get("chara_info") if isinstance(state.get("chara_info"), dict) else {}
+        turn = int(chara.get("turn") or 0)
+        scen_id = int(chara.get("scenario_id") or (5 if isinstance(state.get("venus_data_set"), dict) else 3))
+        pyramid = parse_gm_pyramid(state) if scen_id == 5 else {}
+
+        # ---- Tier 1: Deterministic high-confidence overrides ----
+        rule_adv, rule_note, force_llm_hold_red = self._apply_rules(
+            sweepy_advice, state, mdb, event_view, turn, scen_id, pyramid
+        )
+        if rule_adv is not None:
+            return rule_adv, rule_note
+
+        # ---- Tier 2: Live Gemini Second Brain ----
+        if self.has_llm_ready():
+            if cancel_event is not None and cancel_event.is_set():
+                return sweepy_advice, ""
+            llm_adv, llm_note = self._review_gemini(
+                sweepy_advice,
+                state,
+                mdb,
+                event_view,
+                turn,
+                scen_id,
+                pyramid,
+                hold_red_hint=force_llm_hold_red,
+            )
+            if llm_adv is not None:
+                return llm_adv, llm_note
+            if llm_note and not force_llm_hold_red:
+                return sweepy_advice, llm_note
+
+        # Fallback if Hold-Red triggered while Gemini was off/unavailable
+        if force_llm_hold_red:
+            fb_adv = self._fallback_hold_red(sweepy_advice, state, pyramid, turn)
+            if fb_adv is not None:
+                return fb_adv, f"2nd Brain Rule OVERRIDE: Hold Red burst for T{next_red_anchor(turn)[0]}"
+
+        return sweepy_advice, ""
+
+    def _apply_rules(
+        self,
+        sweepy_advice: Advice,
+        state: dict[str, Any],
+        mdb: MasterDB,
+        event_view: dict[str, Any] | None,
+        turn: int,
+        scen_id: int,
+        pyramid: dict[str, Any],
+    ) -> tuple[Advice | None, str, bool]:
+        # Rule 1: Senior Year New Year ("New Year's Shrine Visit", Turn 49) -> Pick SP (Choice #3)
+        if sweepy_advice.category == "event":
+            events = state.get("unchecked_event_array") or []
+            ev0 = events[0] if isinstance(events, list) and events and isinstance(events[0], dict) else {}
+            story_id = int(ev0.get("story_id") or 0)
+            ev_name = (event_view or {}).get("event_name") or (mdb.story_name(story_id) if story_id else "")
+            is_senior_ny = (
+                "shrine visit" in ev_name.lower()
+                or (turn == 49 and story_id > 0 and story_id % 1000 == 102)
+            )
+            if is_senior_ny:
+                sp_slot = 3
+                for c in (event_view or {}).get("choices") or []:
+                    if "SP +" in str(c.get("stats") or ""):
+                        sp_slot = int(c["slot"])
+                        break
+                if sweepy_advice.highlight_choice_slot != sp_slot:
+                    overridden = _make_override_advice(
+                        sweepy_advice,
+                        action_type="event",
+                        facility=None,
+                        choice_slot=sp_slot,
+                        reason=f"Senior New Year -> Pick SP (+35) instead of Stats",
+                        state=state,
+                        event_view=event_view,
+                        source_tag="2nd Brain",
+                    )
+                    if overridden is not None:
+                        return overridden, f"2nd Brain OVERRIDE: Senior New Year -> Choice #{sp_slot} (SP)", False
+
+        if scen_id != 5 or not pyramid:
+            return None, "", False
+
+        # Rule 2: Pop ready RED burst BEFORE racing on T48 (Classic Late Dec), T72 (Senior Late Dec), or T78 (GM Final)
+        if (
+            turn in _RED_ANCHOR_TURNS
+            and pyramid.get("ready_burst") == "Red"
+            and not pyramid.get("active_goddess")
+            and sweepy_advice.category == "race"
+        ):
+            overridden = _make_override_advice(
+                sweepy_advice,
+                action_type="wisdom",
+                facility=None,
+                choice_slot=None,
+                reason=f"Pop RED burst BEFORE T{turn} race for +35% Race Bonus!",
+                state=state,
+                event_view=event_view,
+                source_tag="2nd Brain",
+            )
+            if overridden is not None:
+                return overridden, f"2nd Brain OVERRIDE: Pop RED before T{turn} race", False
+
+        # Rule 3: Flag if Sweepy wants to pop a ready RED burst 1-2 turns BEFORE T48 / T72 / T78
+        anchor, turns_left = next_red_anchor(turn)
+        if (
+            turns_left in (1, 2)
+            and pyramid.get("ready_burst") == "Red"
+            and sweepy_advice.category == "wisdom"
+        ):
+            return None, "", True
+
+        # Rule 4: Actively aim for RED shards in Red-anchor prep windows (Classic Oct-Dec T43-47,
+        # Senior Oct-Dec T67-71, GM Finale prep T73-77) when Red isn't locked yet.
+        in_red_window = (43 <= turn <= 47) or (67 <= turn <= 71) or (73 <= turn <= 77)
+        if (
+            in_red_window
+            and not pyramid.get("ready_burst")
+            and not pyramid.get("red_locked")
+            and sweepy_advice.category == "training"
+        ):
+            cmd_shards = pyramid.get("command_shards") or {}
+            facs = _extract_facility_table(state, cmd_shards)
+            picked_fac = str((sweepy_advice.action or {}).get("facility") or sweepy_advice.highlight_facility or "")
+            picked_row = next((f for f in facs if f["facility"] == picked_fac), None)
+            picked_is_red = bool(picked_row and (picked_row.get("shard") or {}).get("color") == "Red")
+
+            if not picked_is_red:
+                bottom_count = int(pyramid.get("bottom_count") or 0)
+                next_slot = bottom_count + 1  # 1..8
+                slot1 = pyramid.get("slot1")
+                slot5 = pyramid.get("slot5")
+                counts = pyramid.get("counts") or {"Red": 0, "Blue": 0, "Yellow": 0}
+                # Need Red urgently if: next slot is color-setting (1 or 5), OR Red is one of the two
+                # candidate colors and is tied/behind the rival color!
+                need_red = (
+                    next_slot in (1, 5)
+                    or (slot1 == "Red" and slot5 and slot5 != "Red" and counts["Red"] <= counts[slot5])
+                    or (slot5 == "Red" and slot1 and slot1 != "Red" and counts["Red"] <= counts[slot1])
+                )
+                if need_red:
+                    red_candidates = [
+                        f for f in facs
+                        if (f.get("shard") or {}).get("color") == "Red" and f["fail_pct"] <= 18
+                    ]
+                    if red_candidates:
+                        best_red = max(
+                            red_candidates,
+                            key=lambda f: (1 if (f.get("shard") or {}).get("double") else 0, f["total_stat"] + f["sp"]),
+                        )
+                        slot_reason = f"Lock Slot {next_slot} RED" if next_slot in (1, 5) else "Build RED majority"
+                        overridden = _make_override_advice(
+                            sweepy_advice,
+                            action_type="training",
+                            facility=best_red["facility"],
+                            choice_slot=None,
+                            reason=f"{slot_reason} for T{anchor} (+{best_red['total_stat']} stat, {best_red['fail_pct']}% fail)",
+                            state=state,
+                            event_view=event_view,
+                            source_tag="2nd Brain",
+                        )
+                        if overridden is not None:
+                            return overridden, f"2nd Brain OVERRIDE: {slot_reason} -> {best_red['facility'].upper()} (for T{anchor})", False
+
+        return None, "", False
+
+    def _fallback_hold_red(
+        self,
+        sweepy_advice: Advice,
+        state: dict[str, Any],
+        pyramid: dict[str, Any],
+        turn: int,
+    ) -> Advice | None:
+        anchor, _ = next_red_anchor(turn)
+        chara = state.get("chara_info") if isinstance(state.get("chara_info"), dict) else {}
+        vital = int(chara.get("vital") or 50)
+        facs = _extract_facility_table(state, pyramid.get("command_shards") or {})
+        safe = [f for f in facs if f["fail_pct"] <= 15]
+        if vital < 35 or not safe:
+            return _make_override_advice(
+                sweepy_advice,
+                action_type="rest",
+                facility=None,
+                choice_slot=None,
+                reason=f"HOLD RED burst for T{anchor}! Rest safely this turn.",
+                state=state,
+                event_view=None,
+                source_tag="2nd Brain",
+            )
+        best = max(safe, key=lambda f: f["total_stat"] + f["sp"])
+        return _make_override_advice(
+            sweepy_advice,
+            action_type="training",
+            facility=best["facility"],
+            choice_slot=None,
+            reason=f"HOLD RED burst for T{anchor}! Train {best['facility'].title()} instead.",
+            state=state,
+            event_view=None,
+            source_tag="2nd Brain",
+        )
+
+    def _build_prompt(
+        self,
+        sweepy_advice: Advice,
+        state: dict[str, Any],
+        mdb: MasterDB,
+        event_view: dict[str, Any] | None,
+        turn: int,
+        scen_id: int,
+        pyramid: dict[str, Any],
+        *,
+        hold_red_hint: bool,
+    ) -> str:
+        chara = state.get("chara_info") if isinstance(state.get("chara_info"), dict) else {}
+        anchor, turns_to_anchor = next_red_anchor(turn)
+        ctx: dict[str, Any] = {
+            "trainee": mdb.card_name(chara.get("card_id")),
+            "scenario": "Grand Masters" if scen_id == 5 else "Grand Live",
+            "calendar": turn_calendar_label(turn),
+            "turn": turn,
+            "next_red_anchor_turn": anchor,
+            "turns_until_red_anchor": turns_to_anchor,
+            "energy": f"{chara.get('vital', 0)}/{chara.get('max_vital', 100)}",
+            "mood": int(chara.get("motivation") or 3),
+            "sp": int(chara.get("skill_point") or 0),
+            "stats": {
+                "spd": f"{chara.get('speed', 0)}/{chara.get('max_speed', 1500)}",
+                "sta": f"{chara.get('stamina', 0)}/{chara.get('max_stamina', 1400)}",
+                "pow": f"{chara.get('power', 0)}/{chara.get('max_power', 1500)}",
+                "gut": f"{chara.get('guts', 0)}/{chara.get('max_guts', 1300)}",
+                "wit": f"{chara.get('wiz', 0)}/{chara.get('max_wiz', 1300)}",
+            },
+            "sweepy_pick": {
+                "category": sweepy_advice.category,
+                "headline": sweepy_advice.headline,
+                "subline": sweepy_advice.subline,
+                "action": sweepy_advice.action,
+            },
+        }
+        if pyramid:
+            ctx["gm_pyramid"] = {
+                "goddess_levels": pyramid["levels"],
+                "active_goddess": pyramid["active_goddess"],
+                "ready_burst": pyramid["ready_burst"],
+                "projected_burst": pyramid["projected_burst"],
+                "bottom_count": pyramid["bottom_count"],
+                "slot1": pyramid["slot1"],
+                "slot5": pyramid["slot5"],
+                "counts": pyramid["counts"],
+                "red_locked": pyramid["red_locked"],
+            }
+            ctx["facilities"] = _extract_facility_table(state, pyramid.get("command_shards") or {})
+        else:
+            ctx["facilities"] = _extract_facility_table(state, {})
+
+        if event_view and event_view.get("choices"):
+            ctx["active_event"] = event_view
+
+        if hold_red_hint:
+            ctx["urgent_hint"] = (
+                f"Sweepy wants to pop a ready RED burst on T{turn}, only {turns_to_anchor} turn(s) before "
+                f"anchor T{anchor}! Strongly prefer OVERRIDING to a safe training or rest so Red is held for T{anchor}."
+            )
+
+        return json.dumps(ctx, ensure_ascii=False)
+
+    def _review_gemini(
+        self,
+        sweepy_advice: Advice,
+        state: dict[str, Any],
+        mdb: MasterDB,
+        event_view: dict[str, Any] | None,
+        turn: int,
+        scen_id: int,
+        pyramid: dict[str, Any],
+        *,
+        hold_red_hint: bool,
+    ) -> tuple[Advice | None, str]:
+        try:
+            client = self._get_client()
+            if client is None:
+                return None, ""
+            from google.genai import types
+
+            prompt = self._build_prompt(
+                sweepy_advice,
+                state,
+                mdb,
+                event_view,
+                turn,
+                scen_id,
+                pyramid,
+                hold_red_hint=hold_red_hint,
+            )
+            cfg_kwargs: dict[str, Any] = {
+                "system_instruction": SECOND_BRAIN_SYSTEM_PROMPT,
+                "response_mime_type": "application/json",
+                "temperature": 0.1,
+                "max_output_tokens": 180,
+            }
+            # Disable thinking on 2.5-flash for sub-second response latency
+            try:
+                cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+            except Exception:
+                pass
+
+            resp = client.models.generate_content(
+                model=self.model,
+                contents=prompt,
+                config=types.GenerateContentConfig(**cfg_kwargs),
+            )
+            raw_text = str(getattr(resp, "text", "") or "").strip()
+            if not raw_text:
+                return None, ""
+            parsed = json.loads(raw_text)
+            if not isinstance(parsed, dict):
+                return None, ""
+
+            verdict = str(parsed.get("verdict") or "agree").strip().lower()
+            reason = str(parsed.get("reason") or "").strip()[:110]
+
+            if verdict != "override":
+                sub = sweepy_advice.subline
+                note = f"✓ 2nd Brain: {reason}" if reason else "✓ 2nd Brain agrees"
+                merged_sub = f"{sub}  |  {note}" if sub else note
+                annotated = Advice(
+                    category=sweepy_advice.category,
+                    headline=sweepy_advice.headline,
+                    subline=merged_sub,
+                    extra_lines=list(sweepy_advice.extra_lines),
+                    highlight_facility=sweepy_advice.highlight_facility,
+                    highlight_choice_slot=sweepy_advice.highlight_choice_slot,
+                    raw_op=sweepy_advice.raw_op,
+                    action=dict(sweepy_advice.action),
+                )
+                return annotated, f"2nd Brain AGREE: {reason or 'ok'}"
+
+            action_type = str(parsed.get("action_type") or "").strip().lower()
+            facility = parsed.get("facility")
+            facility_str = str(facility).strip().lower() if isinstance(facility, str) and facility.strip() else None
+            raw_slot = parsed.get("choice_slot")
+            slot_int = int(raw_slot) if isinstance(raw_slot, int) and not isinstance(raw_slot, bool) else None
+
+            overridden = _make_override_advice(
+                sweepy_advice,
+                action_type=action_type,
+                facility=facility_str,
+                choice_slot=slot_int,
+                reason=reason or "Strategic override",
+                state=state,
+                event_view=event_view,
+                source_tag="Gemini 2nd Brain",
+            )
+            if overridden is not None:
+                return overridden, f"2nd Brain OVERRIDE -> {overridden.headline} ({reason})"
+            return None, ""
+        except Exception as exc:
+            err_txt = str(exc)
+            if "402" in err_txt or "RESOURCE_EXHAUSTED" in err_txt or "credits are depleted" in err_txt.lower():
+                with self._lock:
+                    self._llm_exhausted = True
+                return None, "2nd Brain: Gemini credits depleted (402) — using built-in GM Rules"
+            return None, f"2nd Brain fallback (Gemini error: {type(exc).__name__}: {err_txt[:80]})"

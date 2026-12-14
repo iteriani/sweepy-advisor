@@ -159,7 +159,7 @@ class AdvisorTests(unittest.TestCase):
         tmpdir = tempfile.TemporaryDirectory()
         try:
             cfg = AdvisorConfig(Path(tmpdir.name) / "config.json")
-            cfg.update(api_url=srv.url, api_key="test-key", burn_clocks=False, auto_ask=True)
+            cfg.update(api_url=srv.url, api_key="test-key", burn_clocks=False, auto_ask=True, second_brain_mode="off")
             mdb = MasterDB()
 
             events: list[dict[str, Any]] = []
@@ -485,7 +485,7 @@ class AdvisorTests(unittest.TestCase):
         tmpdir = tempfile.TemporaryDirectory()
         try:
             cfg = AdvisorConfig(Path(tmpdir.name) / "config.json")
-            cfg.update(api_url=srv.url, api_key="test-key", advise_skills=False, auto_ask=True)
+            cfg.update(api_url=srv.url, api_key="test-key", advise_skills=False, auto_ask=True, second_brain_mode="off")
             mdb = MasterDB()
 
             events: list[dict[str, Any]] = []
@@ -655,6 +655,7 @@ class AdvisorTests(unittest.TestCase):
                     "filter_masks": [16383, 12, 3, 15, 1, 15, 15, 15, 3],
                 },
                 auto_ask=True,
+                second_brain_mode="off",
             )
             mdb = MasterDB()
 
@@ -805,6 +806,94 @@ class AdvisorTests(unittest.TestCase):
             ap2.stop()
         finally:
             tmpdir.cleanup()
+
+    def test_second_brain_gm_minmaxxer_overrides(self) -> None:
+        from advisor.second_brain import SecondBrain, parse_gm_pyramid
+
+        mdb = MasterDB()
+        sb = SecondBrain(mode="rules")
+
+        # 1) Senior Year New Year ("New Year's Shrine Visit", T49): Sweepy picks Choice #2 (Stats) -> Override to Choice #3 (SP)
+        state_ny = {
+            "chara_info": {"scenario_id": 5, "turn": 49, "vital": 70, "max_vital": 100},
+            "unchecked_event_array": [{"event_id": 1234, "story_id": 501001102}],
+        }
+        ev_view_ny = {
+            "event_name": "New Year's Shrine Visit",
+            "choices": [
+                {"slot": 1, "stats": "", "energy": "Energy +30"},
+                {"slot": 2, "stats": "Spd +8, Sta +8, Pow +8, Gut +8, Wit +8", "energy": ""},
+                {"slot": 3, "stats": "SP +35", "energy": ""},
+            ],
+        }
+        sweepy_ny = Advice(category="event", headline="PICK CHOICE #2", highlight_choice_slot=2, action={"kind": "event", "choice_slot": 2, "choice_count": 3})
+        out_ny, _ = sb.review(sweepy_ny, {}, state_ny, mdb, event_view=ev_view_ny)
+        self.assertEqual(out_ny.highlight_choice_slot, 3)
+        self.assertIn("PICK CHOICE #3", out_ny.headline)
+
+        # 2) Classic Late Dec (T48): Ready Red Burst, Sweepy says Race -> Override to Activate Darley Arabian (Red)
+        state_t48 = {
+            "chara_info": {"scenario_id": 5, "turn": 48, "vital": 60, "max_vital": 100},
+            "venus_data_set": {
+                "venus_chara_info_array": [{"chara_id": 9040, "venus_level": 2}],
+                "venus_spirit_active_effect_info_array": [],
+                "spirit_info_array": [{"spirit_num": 15, "spirit_id": 9040}],
+            },
+        }
+        pyr48 = parse_gm_pyramid(state_t48)
+        self.assertEqual(pyr48["ready_burst"], "Red")
+        sweepy_race = Advice(category="race", headline="ENTER RACE: Arima Kinen", action={"kind": "race", "mandatory": True})
+        out_48, _ = sb.review(sweepy_race, {}, state_t48, mdb)
+        self.assertEqual(out_48.category, "wisdom")
+        self.assertIn("DARLEY ARABIAN", out_48.headline)
+
+        # 3) Senior Dec Early (T71): Ready Red Burst, Sweepy wants to pop Red 1 turn early -> Override to HOLD Red & train!
+        state_t71 = {
+            "chara_info": {"scenario_id": 5, "turn": 71, "vital": 75, "max_vital": 100},
+            "home_info": {
+                "command_info_array": [
+                    {
+                        "command_id": 101,
+                        "failure_rate": 0,
+                        "params_inc_dec_info_array": [{"target_type": 1, "value": 30}, {"target_type": 30, "value": 10}],
+                    }
+                ]
+            },
+            "venus_data_set": {
+                "venus_chara_info_array": [{"chara_id": 9040, "venus_level": 3}],
+                "venus_spirit_active_effect_info_array": [],
+                "spirit_info_array": [{"spirit_num": 15, "spirit_id": 9040}],
+            },
+        }
+        sweepy_pop = Advice(category="wisdom", headline="ACTIVATE DARLEY ARABIAN (RED)", action={"kind": "wisdom"})
+        out_71, _ = sb.review(sweepy_pop, {}, state_t71, mdb)
+        self.assertEqual(out_71.category, "training")
+        self.assertEqual(out_71.highlight_facility, "speed")
+        self.assertIn("HOLD RED", out_71.subline)
+
+        # 4) Classic Oct Early (T43): Slot 1 open, Sweepy picks Blue Speed, Power offers Red shard -> Override to Power to lock Slot 1 RED!
+        state_t43 = {
+            "chara_info": {"scenario_id": 5, "turn": 43, "vital": 80, "max_vital": 100},
+            "home_info": {
+                "command_info_array": [
+                    {"command_id": 101, "failure_rate": 0, "params_inc_dec_info_array": [{"target_type": 1, "value": 28}]},
+                    {"command_id": 102, "failure_rate": 0, "params_inc_dec_info_array": [{"target_type": 3, "value": 22}]},
+                ]
+            },
+            "venus_data_set": {
+                "venus_chara_info_array": [{"chara_id": 9040, "venus_level": 2}],
+                "venus_spirit_active_effect_info_array": [],
+                "spirit_info_array": [],
+                "venus_chara_command_info_array": [
+                    {"command_id": 101, "spirit_id": 9},   # Blue
+                    {"command_id": 102, "spirit_id": 3},   # Red
+                ],
+            },
+        }
+        sweepy_spd = Advice(category="training", headline="TRAIN SPEED", highlight_facility="speed", action={"kind": "training", "facility": "speed"})
+        out_43, _ = sb.review(sweepy_spd, {}, state_t43, mdb)
+        self.assertEqual(out_43.highlight_facility, "power")
+        self.assertIn("Lock Slot 1 RED", out_43.subline)
 
 
 if __name__ == "__main__":

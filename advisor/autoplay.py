@@ -36,8 +36,9 @@ HOME_POINTS_GM: dict[str, tuple[float, float]] = {
     "infirmary": (0.16, 0.885),
     "recreation": (0.39, 0.885),
     "wisdom": (0.615, 0.885),
+    "wisdom_raceday": (0.82, 0.84),
     "races": (0.84, 0.885),
-    "mandatory_race": (0.50, 0.785),
+    "mandatory_race": (0.50, 0.84),
 }
 
 HOME_POINTS_GL: dict[str, tuple[float, float]] = {
@@ -48,7 +49,7 @@ HOME_POINTS_GL: dict[str, tuple[float, float]] = {
     "recreation": (0.50, 0.885),
     "races": (0.83, 0.885),
     "concert": (0.50, 0.785),
-    "mandatory_race": (0.50, 0.785),
+    "mandatory_race": (0.50, 0.84),
 }
 
 SUMMER_HOME_POINTS: dict[str, tuple[float, float]] = {
@@ -57,24 +58,26 @@ SUMMER_HOME_POINTS: dict[str, tuple[float, float]] = {
     "training": (0.50, 0.785),
     "skills": (0.83, 0.785),
     "wisdom": (0.615, 0.885),
+    "wisdom_raceday": (0.82, 0.84),
     "races": (0.84, 0.885),
-    "mandatory_race": (0.50, 0.785),
+    "mandatory_race": (0.50, 0.84),
 }
 
+# Calibrated from live 1920x1080 recording (008_t02_ps1_after_click.jpg)
 TRAINING_FACILITY_POINTS: dict[str, tuple[float, float]] = {
-    "speed": (0.12, 0.815),
-    "stamina": (0.31, 0.815),
-    "power": (0.50, 0.815),
-    "guts": (0.69, 0.815),
-    "wiz": (0.88, 0.815),
+    "speed": (0.145, 0.815),
+    "stamina": (0.32, 0.835),
+    "power": (0.495, 0.835),
+    "guts": (0.675, 0.835),
+    "wiz": (0.85, 0.835),
 }
 
-# Fallback normalized Y positions for event choices if OpenCV bar detection doesn't match count
+# Fallback normalized Y positions for event choices (calibrated from 093_t07_ps5_click.jpg)
 EVENT_CHOICE_FALLBACK_Y: dict[int, tuple[float, ...]] = {
-    2: (0.54, 0.66),
-    3: (0.46, 0.56, 0.66),
-    4: (0.40, 0.49, 0.58, 0.67),
-    5: (0.35, 0.43, 0.51, 0.59, 0.67),
+    2: (0.555, 0.675),
+    3: (0.495, 0.595, 0.695),
+    4: (0.42, 0.51, 0.60, 0.69),
+    5: (0.36, 0.44, 0.52, 0.60, 0.69),
 }
 
 # Running style popup buttons (1=Front, 2=Pace, 3=Late, 4=End — left-to-right is End, Late, Pace, Front in-game!)
@@ -484,17 +487,19 @@ class AutoPlayer:
                 self._click_norm(hwnd, pane, 0.50, 0.35, "Solo Outing Card")
             return
 
-        # 6) Grand Masters Goddess Wisdom
+        # 6) Grand Masters Goddess Wisdom (Insight Tree -> green Absorb button at ~0.72, 0.92)
         if kind == "wisdom":
             if "wisdom" not in home:
                 self._log("Wisdom button not mapped for this scenario")
                 return
-            wx, wy = home["wisdom"]
-            if not self._click_norm(hwnd, pane, wx, wy, "Goddess Wisdom"):
+            # On Race Days (e.g., Turn 48/72/78), the Tree button is on the right at (0.82, 0.84)
+            is_raceday = turn in (48, 72, 78) and "wisdom_raceday" in home
+            wx, wy = home["wisdom_raceday"] if is_raceday else home["wisdom"]
+            if not self._click_norm(hwnd, pane, wx, wy, "Goddess Wisdom / Tree"):
                 return
-            if not self._sleep_check(0.65, gen):
+            if not self._sleep_check(0.75, gen):
                 return
-            self._click_green_or_fallback(hwnd, pane, MODAL_CONFIRM_RIGHT, "Activate Wisdom", y_min=0.58, y_max=0.82)
+            self._click_green_or_fallback(hwnd, pane, (0.72, 0.92), "Absorb Wisdom", y_min=0.84, y_max=0.97)
             return
 
         # 7) Grand Live Concert

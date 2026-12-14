@@ -126,16 +126,17 @@
         "wiz": 21
       },
       "1": {
-        "wiz": 12,
+        "wiz": 13,
         "skill_point": 60,
         "speed": 16,
         "stamina": 16,
         "power": 13,
-        "guts": 4,
+        "guts": 10,
         "vital": -20,
         "playing_state": -4,
         "gained_skill_hints": {
-          "20002": 1
+          "20002": 1,
+          "20023": 1
         }
       }
     }
@@ -1809,6 +1810,16 @@
     "0": {
       "1": {
         "skill_point": 30
+      }
+    }
+  },
+  "Please Rerun Task": {
+    "1": {
+      "1": {
+        "speed": 10,
+        "gained_skill_hints": {
+          "20054": 1
+        }
       }
     }
   }
