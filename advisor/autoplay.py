@@ -30,35 +30,35 @@ from advisor.win_input import (
 # Normalized coordinates inside the 9:16 Career play pane (0..1, 0..1)
 # Verified against Steam PC Global Umamusume layout (both portrait and 16:9 landscape left-pane)
 HOME_POINTS_GM: dict[str, tuple[float, float]] = {
-    "rest": (0.19, 0.79),
-    "training": (0.50, 0.79),
-    "skills": (0.83, 0.79),
-    "infirmary": (0.18, 0.90),
-    "recreation": (0.40, 0.90),
-    "wisdom": (0.63, 0.90),
-    "races": (0.84, 0.90),
-    "mandatory_race": (0.50, 0.80),
+    "rest": (0.17, 0.785),
+    "training": (0.50, 0.785),
+    "skills": (0.83, 0.785),
+    "infirmary": (0.16, 0.885),
+    "recreation": (0.39, 0.885),
+    "wisdom": (0.615, 0.885),
+    "races": (0.84, 0.885),
+    "mandatory_race": (0.50, 0.785),
 }
 
 HOME_POINTS_GL: dict[str, tuple[float, float]] = {
-    "rest": (0.19, 0.79),
-    "training": (0.50, 0.79),
-    "skills": (0.83, 0.79),
-    "infirmary": (0.18, 0.90),
-    "recreation": (0.50, 0.90),
-    "races": (0.83, 0.90),
-    "concert": (0.50, 0.80),
-    "mandatory_race": (0.50, 0.80),
+    "rest": (0.17, 0.785),
+    "training": (0.50, 0.785),
+    "skills": (0.83, 0.785),
+    "infirmary": (0.17, 0.885),
+    "recreation": (0.50, 0.885),
+    "races": (0.83, 0.885),
+    "concert": (0.50, 0.785),
+    "mandatory_race": (0.50, 0.785),
 }
 
 SUMMER_HOME_POINTS: dict[str, tuple[float, float]] = {
-    "rest": (0.19, 0.79),
-    "recreation": (0.19, 0.79),
-    "training": (0.50, 0.79),
-    "skills": (0.83, 0.79),
-    "wisdom": (0.63, 0.90),
-    "races": (0.84, 0.90),
-    "mandatory_race": (0.50, 0.80),
+    "rest": (0.17, 0.785),
+    "recreation": (0.17, 0.785),
+    "training": (0.50, 0.785),
+    "skills": (0.83, 0.785),
+    "wisdom": (0.615, 0.885),
+    "races": (0.84, 0.885),
+    "mandatory_race": (0.50, 0.785),
 }
 
 TRAINING_FACILITY_POINTS: dict[str, tuple[float, float]] = {

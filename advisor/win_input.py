@@ -153,14 +153,12 @@ def compute_play_pane(client_rect: Rect) -> Rect:
     if w <= int(h * 0.72):
         return client_rect
 
-    # Landscape Steam PC layout: 9:16 career pane sits inside the left half of the client window
+    # Landscape Steam PC layout (e.g. 1920x1080): Career panel spans ~7.7%..50% of client width
+    # (center at 28.85% of width), with the 9:16 Career column centered inside it.
     pane_w = int(round(h * (9.0 / 16.0)))
-    left_half_w = w // 2
-    if pane_w <= left_half_w:
-        # Slight horizontal centering within the left half (verified against live Steam layout)
-        offset_x = (left_half_w - pane_w) // 2
-        return Rect(client_rect.x + offset_x, client_rect.y, pane_w, h)
-    return Rect(client_rect.x, client_rect.y, left_half_w, h)
+    center_x = int(round(w * 0.2885))
+    ox = max(0, min(w - pane_w, center_x - pane_w // 2))
+    return Rect(client_rect.x + ox, client_rect.y, pane_w, h)
 
 
 def get_cursor_pos() -> tuple[int, int]:
