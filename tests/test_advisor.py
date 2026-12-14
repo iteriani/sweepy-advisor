@@ -963,30 +963,65 @@ class AdvisorTests(unittest.TestCase):
             self.assertTrue(sb.has_llm_ready())
             self.assertIn("gemini-4-hydrogen-low", sb.llm_backend_label())
 
-            # Inject a mock _AgyStreamSession to test multi-turn agree + override + JSONL reflection log
+            # Inject a mock _AgyStreamSession to test:
+            #   Turn 15: Blind AGY picks Speed -> matches Sweepy (Blind Consensus, NO Stage-2 call!)
+            #   Turn 16: Blind AGY picks Wit -> conflicts with Sweepy's Power -> Stage-2 resolves winner="second_brain"!
+            #   Turn 17: Blind AGY picks Rest -> conflicts with Sweepy's Speed -> Stage-2 resolves winner="sweepy"!
             prompts_seen: list[str] = []
             canned = [
+                # T15 Stage 1 (blind pick = speed -> agrees with Sweepy)
                 {
                     "status": "SUCCESS",
                     "response": json.dumps({
-                        "verdict": "agree",
-                        "action_type": "keep",
-                        "facility": None,
+                        "action_type": "training",
+                        "facility": "speed",
                         "choice_slot": None,
+                        "confidence": "high",
                         "reason": "Strong early Speed gain.",
                     }),
                     "usage": {"input_tokens": 500, "output_tokens": 40, "cache_read_tokens": 0},
                 },
+                # T16 Stage 1 (blind pick = wiz -> conflicts with Sweepy's power)
                 {
                     "status": "SUCCESS",
                     "response": "```json\n" + json.dumps({
-                        "verdict": "override",
                         "action_type": "training",
                         "facility": "wiz",
                         "choice_slot": None,
+                        "confidence": "high",
                         "reason": "Wit recovers energy and stacks Blue shards.",
                     }) + "\n```",
                     "usage": {"input_tokens": 600, "output_tokens": 50, "cache_read_tokens": 450},
+                },
+                # T16 Stage 2 (conflict resolution -> AGY wins!)
+                {
+                    "status": "SUCCESS",
+                    "response": json.dumps({
+                        "winner": "second_brain",
+                        "reason": "Energy recovery + Blue shard beats raw Power here.",
+                    }),
+                    "usage": {"input_tokens": 700, "output_tokens": 35, "cache_read_tokens": 600},
+                },
+                # T17 Stage 1 (blind pick = rest -> conflicts with Sweepy's speed)
+                {
+                    "status": "SUCCESS",
+                    "response": json.dumps({
+                        "action_type": "rest",
+                        "facility": None,
+                        "choice_slot": None,
+                        "confidence": "medium",
+                        "reason": "Low energy; rest safely.",
+                    }),
+                    "usage": {"input_tokens": 750, "output_tokens": 35, "cache_read_tokens": 650},
+                },
+                # T17 Stage 2 (conflict resolution -> yields to Sweepy!)
+                {
+                    "status": "SUCCESS",
+                    "response": json.dumps({
+                        "winner": "sweepy",
+                        "reason": "Speed rainbow at 0% fail beats resting.",
+                    }),
+                    "usage": {"input_tokens": 800, "output_tokens": 35, "cache_read_tokens": 700},
                 },
             ]
 
@@ -1011,7 +1046,9 @@ class AdvisorTests(unittest.TestCase):
             out1, note1 = sb.review(sw1, {}, state_t15, mdb)
             self.assertEqual(out1.headline, "TRAIN SPEED")
             self.assertIn("Strong early Speed gain.", out1.subline)
-            self.assertIn("AGREE", note1)
+            self.assertIn("BLIND CONSENSUS", note1)
+            # Confirm Stage 1 prompt did NOT leak Sweepy's pick!
+            self.assertNotIn("sweepy_pick", prompts_seen[0])
 
             state_t16 = {
                 "chara_info": {"scenario_id": 5, "turn": 16, "vital": 48, "max_vital": 100, "speed": 448},
@@ -1020,41 +1057,55 @@ class AdvisorTests(unittest.TestCase):
             }
             sw2 = Advice(category="training", headline="TRAIN POWER", highlight_facility="power", action={"kind": "training", "facility": "power"})
             out2, note2 = sb.review(sw2, {}, state_t16, mdb)
+            self.assertEqual(out2.category, "disagree")
             self.assertEqual(out2.highlight_facility, "wiz")
             self.assertIn("TRAIN WIT", out2.headline)
-            self.assertIn("AGY 2nd Brain", out2.subline)
-            self.assertIn("OVERRIDE", note2)
+            self.assertIn("WON CONFLICT", note2)
 
-            # Verify JSONL reflection log recorded both turns cleanly
+            state_t17 = {
+                "chara_info": {"scenario_id": 5, "turn": 17, "vital": 44, "max_vital": 100, "speed": 455},
+                "home_info": {"command_info_array": []},
+                "venus_data_set": {"venus_chara_info_array": [], "spirit_info_array": []},
+            }
+            sw3 = Advice(category="training", headline="TRAIN SPEED", highlight_facility="speed", action={"kind": "training", "facility": "speed"})
+            out3, note3 = sb.review(sw3, {}, state_t17, mdb)
+            self.assertEqual(out3.headline, "TRAIN SPEED")
+            self.assertIn("Resolved -> Sweepy", out3.subline)
+            self.assertIn("CONFLICT RESOLVED -> Sweepy", note3)
+
+            # Verify JSONL reflection log recorded all 3 turns + conflict resolution cleanly
             log_files = list(log_dir.glob("run_*.jsonl"))
             self.assertEqual(len(log_files), 1)
             rows = [json.loads(ln) for ln in log_files[0].read_text(encoding="utf-8").splitlines() if ln.strip()]
-            self.assertEqual(len(rows), 2)
+            self.assertEqual(len(rows), 3)
             self.assertEqual(rows[0]["record_type"], "decision")
             self.assertEqual(rows[0]["second_brain"]["verdict"], "agree")
+            self.assertNotIn("conflict_resolution", rows[0])
             self.assertEqual(rows[1]["second_brain"]["verdict"], "override")
-            self.assertEqual(rows[1]["second_brain"]["usage"]["cache_read_tokens"], 450)
+            self.assertEqual(rows[1]["conflict_resolution"]["winner"], "second_brain")
+            self.assertEqual(rows[2]["second_brain"]["verdict"], "agree")
+            self.assertEqual(rows[2]["conflict_resolution"]["winner"], "sweepy")
 
-            # Now simulate actual player execution (following 2nd Brain -> Wit), a T48 race with Red active, and end-of-run summary!
-            after_t16 = {
-                "chara_info": {"scenario_id": 5, "turn": 17, "vital": 53, "max_vital": 100, "speed": 448, "wiz": 330, "skill_point": 200},
+            # Simulate actual player execution (following Sweepy on T17), T48 race with Red active, and end-of-run summary!
+            after_t17 = {
+                "chara_info": {"scenario_id": 5, "turn": 18, "vital": 53, "max_vital": 100, "speed": 485, "wiz": 330, "skill_point": 200},
                 "venus_data_set": {"venus_chara_info_array": [{"chara_id": 9040, "venus_level": 2}], "venus_spirit_active_effect_info_array": [{"chara_id": 9040}], "spirit_info_array": []},
             }
-            sb.record_execution({"kind": "training", "command_id": 106, "facility": "wiz"}, after_t16, result_state=0)
-            sb.record_race_result(turn=48, program_id=163, race_name="Arima Kinen", result_rank=1, state=after_t16, target_rank=1, mandatory=True)
-            sb.record_run_summary(after_t16, mdb, completed=True)
+            sb.record_execution({"kind": "training", "command_id": 101, "facility": "speed"}, after_t17, result_state=0)
+            sb.record_race_result(turn=48, program_id=163, race_name="Arima Kinen", result_rank=1, state=after_t17, target_rank=1, mandatory=True)
+            sb.record_run_summary(after_t17, mdb, completed=True)
 
             rows_all = [json.loads(ln) for ln in log_files[0].read_text(encoding="utf-8").splitlines() if ln.strip()]
             types = [r["record_type"] for r in rows_all]
-            self.assertEqual(types, ["decision", "decision", "execution", "race_result", "run_summary"])
-            exec_row = rows_all[2]
-            self.assertEqual(exec_row["compliance"], "followed_second_brain")
-            self.assertEqual(exec_row["delta"]["vital"], 5)
-            race_row = rows_all[3]
+            self.assertEqual(types, ["decision", "decision", "decision", "execution", "race_result", "run_summary"])
+            exec_row = rows_all[3]
+            self.assertEqual(exec_row["compliance"], "followed_both")
+            race_row = rows_all[4]
             self.assertTrue(race_row["red_active"])
-            summary_row = rows_all[4]
-            self.assertEqual(summary_row["decisions"]["overrides_llm"], 1)
-            self.assertEqual(summary_row["compliance"]["followed_second_brain"], 1)
+            summary_row = rows_all[5]
+            self.assertEqual(summary_row["decisions"]["independent_conflicts"], 2)
+            self.assertEqual(summary_row["decisions"]["conflicts_won_by_sb"], 1)
+            self.assertEqual(summary_row["decisions"]["conflicts_won_by_sweepy"], 1)
             self.assertEqual(summary_row["anchor_red_hits"]["T48"], True)
             self.assertEqual(summary_row["races"]["wins"], 1)
             self.assertIn("sweepy_training", summary_row["tag_stats"])

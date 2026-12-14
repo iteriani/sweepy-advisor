@@ -311,34 +311,29 @@ _RED_ANCHOR_TURNS: tuple[int, ...] = (48, 72, 78)
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 SECOND_BRAIN_SYSTEM_PROMPT = """\
-You are the Second Brain for Umamusume: Pretty Derby (Grand Masters & Grand Live).
-Sweepy (an RL neural search bot) has already proposed a move. Your job is to review
-Sweepy's move using expert Grand Masters strategy (Catcherlp GM Guide + Victoria Frontier/EGoose)
-and the user's explicit priorities.
+You are an independent expert coach for Umamusume: Pretty Derby (Grand Masters & Grand Live),
+making your OWN optimal move directly from the live game state (you do NOT see any other bot's pick).
+Base every decision on expert Grand Masters strategy (Catcherlp GM Guide + Victoria Frontier/EGoose)
+and the user's explicit priorities below.
 
-DEFAULT BEHAVIOR:
-- Respect Sweepy's statistical value search by default and output verdict="agree" whenever
-  Sweepy's move is reasonable. ONLY output verdict="override" when there is a clear,
-  concrete strategic mistake!
-
-EXPERT RULES & USER PRIORITIES (HIGHEST PRIORITY FIRST):
+EXPERT STRATEGY & USER PRIORITIES (HIGHEST PRIORITY FIRST):
 1. KEY EVENT RULES & ACCURATE PAYOFFS:
    - SENIOR YEAR NEW YEAR ("New Year's Shrine Visit", Turn 49): ALWAYS pick Choice #3 (SP +35) over All Stats (+8 each) or Energy (+30).
    - EXTRA TRAINING (post-training -5 Energy vs +5 Energy event): Choice #1 ONLY gives +5 to 1 trained stat for -5 Energy (NOT +25 stats!). ALWAYS pick Choice #2 (+5 Energy).
-   - CLASSIC YEAR NEW YEAR ("New Year's Resolutions", Turn 25): Choice #1 ONLY gives +25 to 1 single stat (NOT +50!). Choice #2 = Energy +20, Choice #3 = SP +20. Prefer Energy +20 if low energy, or SP +20 if energy is already high (e.g., after T24 Red Burst), over +25 single stat when appropriate.
+   - CLASSIC YEAR NEW YEAR ("New Year's Resolutions", Turn 25): Choice #1 ONLY gives +25 to 1 single stat (NOT +50!). Choice #2 = Energy +20, Choice #3 = SP +20. Prefer Energy +20 if low energy, or SP +20 if energy is high (e.g., after T24 Red Burst).
    - ANCESTORS POST-TRAINING ("A Change of Pace with the Goddesses"): Choice #1 = +1 RED Fragment (Darley), Choice #2 = +1 BLUE Fragment (Godolphin), Choice #3 = +1 YELLOW Fragment (Byerley). Pick by fragment/Wisdom strategy (e.g. Red in Oct-Dec / Finale prep, Blue early Y1), NOT by minor +4 stat noise!
-   - Note: `active_event` previews on generic/race events (like "Victory!") come from empirical diffs and may occasionally union stats from multiple runs; don't get fooled by inflated multi-stat previews.
+   - On small events (+10 Energy vs +10 minor stats), value Energy strongly whenever below ~75 energy.
 2. MANDATORY RED BURSTS (Darley Arabian) AT CLASSIC LATE DEC (T48), SENIOR LATE DEC (T72), & FINALS (T78):
    - Red Burst gives +50 Energy, +4 Mood, Lv6 facilities for 1 turn, AND +35% Race Bonus.
-   - CRITICAL MECHANIC: Grow Up Race (T24), WBC (T48), and Super WBC (T72) run immediately after your Late Dec action with NO Wisdom button inside them — you MUST activate a ready Red Burst BEFORE taking your T48/T72 action (whether training, rest, or G1 race) so +35% RB applies to both any Late Dec race/secret event AND the End-of-Year GM race!
-   - Grand Masters Final (T78) is its own dedicated turn (after 5 prep turns T73-T77). Aim for Red on T78 for guaranteed ~45 stats + 39 SP; never get stuck holding Blue or Yellow on T78 itself.
+   - CRITICAL MECHANIC: Grow Up Race (T24), WBC (T48), and Super WBC (T72) run immediately after your Late Dec action with NO Wisdom button inside them — you MUST pick "wisdom" to activate a ready Red Burst BEFORE taking your T48/T72 action (training, rest, outing, or G1 race) so +35% RB applies to both any Late Dec race/secret event AND the End-of-Year GM race!
+   - Grand Masters Final (T78) is its own dedicated turn (after 5 prep turns T73-T77). Aim for Red on T78; never get stuck holding Blue or Yellow on T78 itself.
    - Fragment rules (8 fragments = 1 Wisdom; NO carryover beyond 8):
      * Slots 1 & 5 decide the candidate colors. Same color in 1 & 5 = locked; different = majority color across all 8 wins (tie = 50/50).
-     * Non-Wit rainbow = 2 fragments; Wit rainbow = 40% 2 / 60% 1; Rest/Outing/Race = 20% 2 / 80% 1; Career Goal Race = 2; Ancestors post-training event = +1 chosen color (only way to get 3 in 1 turn).
+     * Non-Wit rainbow = 2 fragments; Wit rainbow = 40% 2 / 60% 1; Rest/Outing/Race = 20% 2 / 80% 1; Career Goal Race = 2; Ancestors post-training = +1 chosen color (only way to get 3 in 1 turn).
      * Ignore fragment stat bonuses except as minor tiebreakers — color & Wisdom pacing matter far more!
    - Anchor schedule: Start locking RED in Slot 1/5 during Classic Oct-Dec (T43-47), Senior Oct-Dec (T67-71), and Finale prep (T73-77). Watch for clustered Nov/Dec G1 goal races so they don't ruin Red pacing!
    - CRITICAL FRAGMENT-TURN MATH: Activating a Goddess Burst consumes that turn with 0 fragments gained!
-     * If a RED burst is ALREADY READY with `turns_until_red_anchor <= 4` (T44-47, T68-71, T74-77), popping it leaves <=3 fragment turns to collect 8 fragments (mathematically impossible!) -> ALWAYS OVERRIDE to HOLD Red and take a safe training/rest instead!
+     * If a RED burst is ALREADY READY with `turns_until_red_anchor <= 4` (T44-47, T68-71, T74-77), popping it leaves <=3 fragment turns to collect 8 fragments (mathematically impossible!) -> DO NOT pick "wisdom"; HOLD Red and take a safe training/rest/outing instead!
      * Even at `turns_until_red_anchor == 5` (T43 or T67), popping leaves only 4 fragment turns to collect 8 fragments (requires 2.0/turn every single turn!) -> STRONGLY PREFER HOLDING Red unless you have BOTH a huge burst training AND Ancestors passion/double-rainbow pace to realistically rebuild 8 fragments in 4 turns!
    - Check `other_command_shards` too (Rest/Outing/Race can also carry a needed Red or double fragment!).
 3. WISDOM ORDER, LEVEL MILESTONES & BURST EXECUTION:
@@ -349,25 +344,28 @@ EXPERT RULES & USER PRIORITIES (HIGHEST PRIORITY FIRST):
    - YELLOW BURST: Weakest burst (forces all cards to rainbow). Best popped on a sub-training with 0-1 matching cards to catch up lagging stats, NOT on an already-rainbowing facility. Don't stall Yellow and block your next Wisdom chain!
 4. ENERGY, RESTING & ANCESTORS DATES:
    - Before Ancestors dates unlock: rest below ~45% energy, or 1 turn early around <=60% if Rest shows a double fragment (`double: true`).
-   - Once Ancestors dates unlock: prefer Ancestors dates + Wit clicks over Rest (only 1-2 Rests per run).
+   - Once Ancestors dates unlock: prefer Ancestors dates ("outing") + Wit clicks over Rest (only 1-2 Rests per run).
    - Save Ancestors Date #2 (Godolphin, heals ALL negative statuses) until after Date #1 (Darley, +45 energy/+24 SP) & Date #3 (Byerley, +32 energy/+4 max energy) unless curing an active debuff.
    - Cannot date during Summer (T37-40, T61-64) — keep energy healthy going into Summer!
    - On dead turns (no rainbows / bad fragments), clicking Ancestors to gamble on post-training passion (+1 chosen color + 2-5 rainbow turns) usually beats random voluntary races.
 5. STAT PACING BENCHMARKS (Caps: 1500/1400/1500/1300/1300):
    - End of Y1 (T24): ~400/300/300/250/300 | End of Y2 (T48): ~900+ Spd / 600 / 600 / 500 / 600 | End of Y3 (T72): ~1350/850/850/600/850.
-6. CONSTRAINTS:
+   - Keep Speed on pace (>=900 by T48); don't let Guts outpace Speed if Speed is lagging.
+6. LEGAL ACTION CONSTRAINTS:
+   - Respect `screen` and `available_actions` in the turn state!
+   - If `screen == "event"`, you MUST pick `action_type="event"` and a valid `choice_slot` (1..N).
+   - If `mandatory_race_turn == true`, you MUST pick either `"race"` OR `"wisdom"` (only to pop a ready Red burst BEFORE the race!).
+   - Only pick `"wisdom"` when `gm_pyramid.ready_burst` is non-null.
    - NEVER recommend buying skills (user handles skills manually).
-   - For mandatory races (when Sweepy says race with mandatory=true), do NOT override to training (you can ONLY override to "wisdom" to pop a ready Red burst BEFORE the race!).
 
 OUTPUT FORMAT (strict JSON object, no markdown):
 {
-  "verdict": "agree" or "override",
-  "action_type": "keep" | "training" | "rest" | "outing" | "infirmary" | "wisdom" | "event" | "race",
+  "action_type": "training" | "rest" | "outing" | "infirmary" | "wisdom" | "event" | "race",
   "facility": "speed" | "stamina" | "power" | "guts" | "wiz" | null,
   "choice_slot": integer 1..6 or null,
+  "confidence": "high" | "medium" | "low",
   "reason": "Short, concrete 1-sentence reason (max 95 chars)"
 }
-If verdict is "agree", set action_type="keep", facility=null, choice_slot=null.
 """
 
 
@@ -555,6 +553,66 @@ def classify_command_action(command_id: int) -> dict[str, Any]:
     return {"kind": "command", "command_id": cid}
 
 
+def _short_action_label(action: dict[str, Any] | None, fallback: str = "ACTION") -> str:
+    act = action if isinstance(action, dict) else {}
+    kind = str(act.get("kind") or "").lower()
+    if kind == "training":
+        fac = str(act.get("facility") or "").lower()
+        fac_disp = "WIT" if fac == "wiz" else fac.upper()
+        return f"TRAIN {fac_disp}" if fac_disp else "TRAINING"
+    if kind == "event":
+        slot = act.get("choice_slot")
+        return f"CHOICE #{slot}" if slot else "EVENT"
+    if kind == "rest":
+        return "REST"
+    if kind == "outing":
+        return "OUTING"
+    if kind == "infirmary":
+        return "INFIRMARY"
+    if kind == "wisdom":
+        g = str(act.get("goddess") or "").split()[0].upper()
+        return f"POP {g}" if g else "POP WISDOM"
+    if kind in ("race", "venus_race"):
+        return "RACE"
+    return fallback
+
+
+def _parse_independent_action(
+    parsed: dict[str, Any],
+    *,
+    event_view: dict[str, Any] | None,
+    pyramid: dict[str, Any],
+) -> tuple[dict[str, Any] | None, str]:
+    """Convert raw blind LLM JSON into a validated (action_dict, short_label)."""
+    atype = str(parsed.get("action_type") or "").strip().lower()
+    if atype == "event":
+        raw_slot = parsed.get("choice_slot")
+        if isinstance(raw_slot, int) and not isinstance(raw_slot, bool) and 1 <= raw_slot <= 6:
+            ccount = len((event_view or {}).get("choices") or []) or 3
+            return {"kind": "event", "choice_slot": raw_slot, "choice_count": ccount}, f"CHOICE #{raw_slot}"
+        return None, ""
+    if atype == "training":
+        fac = str(parsed.get("facility") or "").strip().lower()
+        if fac == "wit":
+            fac = "wiz"
+        if fac in _FACILITY_CMD_ID:
+            fac_disp = "WIT" if fac == "wiz" else fac.upper()
+            return {"kind": "training", "command_id": _FACILITY_CMD_ID[fac], "facility": fac}, f"TRAIN {fac_disp}"
+        return None, ""
+    if atype == "rest":
+        return {"kind": "rest", "command_id": 701}, "REST"
+    if atype == "outing":
+        return {"kind": "outing", "command_id": 301}, "OUTING"
+    if atype == "infirmary":
+        return {"kind": "infirmary", "command_id": 801}, "INFIRMARY"
+    if atype == "wisdom":
+        gcol = str(pyramid.get("ready_burst") or "Goddess")
+        return {"kind": "wisdom", "goddess": gcol}, f"POP {gcol.upper()}"
+    if atype == "race":
+        return {"kind": "race", "program_id": 0}, "RACE"
+    return None, ""
+
+
 def _actions_match(actual: dict[str, Any], advised: dict[str, Any]) -> bool:
     ak = str(actual.get("kind") or "").lower()
     bk = str(advised.get("kind") or "").lower()
@@ -653,6 +711,7 @@ def _extract_facility_table(state: dict[str, Any], command_shards: dict[int, dic
         row_obj: dict[str, Any] = {
             "facility": cmd_map[cid],
             "command_id": cid,
+            "enabled": bool(cmd.get("is_enable", 1)),
             "gains": gains,
             "total_stat": sum(gains.values()),
             "sp": sp,
@@ -793,6 +852,9 @@ class SecondBrain:
             "agrees": 0,
             "overrides_rule": 0,
             "overrides_llm": 0,
+            "independent_conflicts": 0,
+            "conflicts_won_by_sb": 0,
+            "conflicts_won_by_sweepy": 0,
             "compliance": {
                 "followed_both": 0,
                 "followed_second_brain": 0,
@@ -998,6 +1060,8 @@ class SecondBrain:
         reason: str,
         latency_ms: int,
         usage: dict[str, Any] | None = None,
+        independent_pick: dict[str, Any] | None = None,
+        conflict_resolution: dict[str, Any] | None = None,
     ) -> None:
         try:
             with self._lock:
@@ -1017,12 +1081,21 @@ class SecondBrain:
                 else:
                     self._run_stats["agrees"] += 1
 
+                if conflict_resolution is not None:
+                    self._run_stats["independent_conflicts"] += 1
+                    if conflict_resolution.get("winner") == "second_brain":
+                        self._run_stats["conflicts_won_by_sb"] += 1
+                    else:
+                        self._run_stats["conflicts_won_by_sweepy"] += 1
+
                 tag_stats = self._run_stats["tag_stats"]
                 for tag in turn_tags:
-                    st = tag_stats.setdefault(tag, {"total": 0, "overrides": 0, "human_overrides": 0})
+                    st = tag_stats.setdefault(tag, {"total": 0, "overrides": 0, "human_overrides": 0, "blind_conflicts": 0})
                     st["total"] += 1
                     if verdict == "override":
                         st["overrides"] += 1
+                    if conflict_resolution is not None:
+                        st["blind_conflicts"] = st.get("blind_conflicts", 0) + 1
 
                 # Track Red anchor hit if Red is currently active on T48 / T72 / T78
                 turn = int(ctx.get("turn") or 0)
@@ -1069,6 +1142,16 @@ class SecondBrain:
             }
             if usage:
                 rec["second_brain"]["usage"] = usage
+            if independent_pick is not None:
+                rec["independent_pick"] = {
+                    "action": independent_pick.get("action"),
+                    "label": independent_pick.get("label"),
+                    "confidence": independent_pick.get("confidence"),
+                    "reason": independent_pick.get("reason"),
+                    "latency_ms": independent_pick.get("latency_ms"),
+                }
+            if conflict_resolution is not None:
+                rec["conflict_resolution"] = conflict_resolution
             self._append_log_record(rec)
         except Exception:
             pass
@@ -1244,6 +1327,9 @@ class SecondBrain:
                     "agrees": stats_snap["agrees"],
                     "overrides_rule": stats_snap["overrides_rule"],
                     "overrides_llm": stats_snap["overrides_llm"],
+                    "independent_conflicts": stats_snap.get("independent_conflicts", 0),
+                    "conflicts_won_by_sb": stats_snap.get("conflicts_won_by_sb", 0),
+                    "conflicts_won_by_sweepy": stats_snap.get("conflicts_won_by_sweepy", 0),
                 },
                 "compliance": stats_snap["compliance"],
                 "tag_stats": stats_snap["tag_stats"],
@@ -1252,25 +1338,170 @@ class SecondBrain:
         except Exception:
             pass
 
-    def review(
+    def decide_independent(
         self,
-        sweepy_advice: Advice,
-        decision: dict[str, Any],
         state: dict[str, Any],
         mdb: MasterDB,
         *,
         event_view: dict[str, Any] | None = None,
         cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any] | None:
+        """
+        Stage 1 (Blind Parallel): Make an independent decision directly from live game state
+        WITHOUT seeing Sweepy's pick, eliminating anchoring/glazing bias.
+        """
+        with self._lock:
+            mode = self.mode
+        if not self.has_llm_ready():
+            return None
+        if cancel_event is not None and cancel_event.is_set():
+            return None
+
+        t0 = time.monotonic()
+        chara = state.get("chara_info") if isinstance(state.get("chara_info"), dict) else {}
+        turn = int(chara.get("turn") or 0)
+        scen_id = int(chara.get("scenario_id") or (5 if isinstance(state.get("venus_data_set"), dict) else 3))
+        pyramid = parse_gm_pyramid(state) if scen_id == 5 else {}
+
+        ctx = self._build_independent_context(state, mdb, event_view, turn, scen_id, pyramid)
+        turn_json = json.dumps(ctx, ensure_ascii=False)
+        first_prompt = (
+            f"{SECOND_BRAIN_SYSTEM_PROMPT}\n"
+            "CRITICAL OPERATING CONSTRAINTS:\n"
+            "- Do NOT call any tools, do NOT read or edit any files, do NOT run any commands.\n"
+            "- For this turn AND every subsequent turn message in this career session, reply ONLY "
+            "with the single raw JSON object requested (no markdown fences, no commentary).\n\n"
+            f"TURN STATE (make your own independent pick):\n{turn_json}"
+        )
+        followup_prompt = (
+            "Next turn in this career (independent pick, no tools; reply ONLY with the raw JSON object):\n"
+            f"{turn_json}"
+        )
+
+        parsed, usage, err = self._call_llm_json(
+            mode,
+            first_prompt,
+            followup_prompt,
+            gemini_prompt=turn_json,
+            cancel_event=cancel_event,
+        )
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        if err:
+            return {"source": mode, "error": err, "latency_ms": latency_ms, "action": None, "label": ""}
+        if not isinstance(parsed, dict):
+            return {"source": mode, "error": "non-JSON response", "latency_ms": latency_ms, "action": None, "label": ""}
+
+        action, label = _parse_independent_action(parsed, event_view=event_view, pyramid=pyramid)
+        conf = str(parsed.get("confidence") or "medium").strip().lower()
+        if conf not in ("high", "medium", "low"):
+            conf = "medium"
+        reason = str(parsed.get("reason") or "").strip()[:110]
+        return {
+            "source": mode,
+            "action": action,
+            "label": label,
+            "confidence": conf,
+            "reason": reason,
+            "latency_ms": latency_ms,
+            "usage": usage,
+            "error": "" if action is not None else "invalid action_type/facility",
+        }
+
+    def _resolve_conflict(
+        self,
+        sweepy_advice: Advice,
+        independent_pick: dict[str, Any],
+        *,
+        hold_red_hint: bool,
+        turn: int,
+        anchor: int,
+        turns_to_anchor: int,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        """
+        Stage 2 (Conflict Resolution): Only called when blind AGY and Sweepy disagree!
+        Asks the warm LLM session to weigh its own independent pick vs Sweepy's EV pick.
+        """
+        with self._lock:
+            mode = self.mode
+        t0 = time.monotonic()
+        sw_label = _short_action_label(sweepy_advice.action, sweepy_advice.headline)
+        ind_label = str(independent_pick.get("label") or _short_action_label(independent_pick.get("action")))
+        ind_reason = str(independent_pick.get("reason") or "")
+        ind_conf = str(independent_pick.get("confidence") or "medium")
+
+        hold_note = ""
+        if hold_red_hint:
+            frag_turns_left = max(0, turns_to_anchor - 1)
+            hold_note = (
+                f"\nIMPORTANT FRAGMENT-TURN CHECK: Sweepy wants to pop RED on T{turn} ({turns_to_anchor} turns before T{anchor}), "
+                f"leaving ONLY {frag_turns_left} fragment turn(s) to collect 8 fragments!"
+            )
+
+        conflict_prompt = (
+            f"CONFLICT RESOLUTION on Turn {turn} (no tools; reply ONLY with a raw JSON object):\n"
+            f"- YOUR independent pick: {ind_label} (confidence={ind_conf}) — \"{ind_reason}\"\n"
+            f"- SWEEPY's independent pick (RL neural search): {sw_label} — \"{sweepy_advice.subline or sweepy_advice.headline}\""
+            f"{hold_note}\n\n"
+            "Compare BOTH moves critically:\n"
+            "- Choose \"sweepy\" if Sweepy's statistical/EV value line is stronger or the difference is minor.\n"
+            "- Choose \"second_brain\" if your pick fixes a real Grand Masters strategic error (Red burst anchor timing, "
+            "fragment locking, Senior NY SP, Extra Training +5 energy, Wisdom milestone, or energy/event trap).\n"
+            'Reply ONLY with JSON: {"winner": "sweepy" or "second_brain", "reason": "Short 1-sentence justification (max 95 chars)"}'
+        )
+
+        parsed, usage, err = self._call_llm_json(
+            mode,
+            f"{SECOND_BRAIN_SYSTEM_PROMPT}\n{conflict_prompt}",
+            conflict_prompt,
+            gemini_prompt=conflict_prompt,
+            cancel_event=cancel_event,
+        )
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        if err or not isinstance(parsed, dict):
+            # Fallback if resolution fails: stand by second_brain only if high confidence, else trust Sweepy
+            fb_winner = "second_brain" if ind_conf == "high" else "sweepy"
+            return {
+                "winner": fb_winner,
+                "reason": ind_reason if fb_winner == "second_brain" else f"Kept Sweepy ({err or 'resolution fallback'})",
+                "latency_ms": latency_ms,
+                "usage": usage,
+                "fallback": True,
+            }
+
+        winner = str(parsed.get("winner") or "sweepy").strip().lower()
+        if winner not in ("sweepy", "second_brain"):
+            winner = "second_brain" if ("second" in winner or "agy" in winner) else "sweepy"
+        reason = str(parsed.get("reason") or "").strip()[:110]
+        return {
+            "winner": winner,
+            "reason": reason or ("Stood by independent GM line" if winner == "second_brain" else "Yielded to Sweepy EV line"),
+            "latency_ms": latency_ms,
+            "usage": usage,
+            "fallback": False,
+        }
+
+    def reconcile(
+        self,
+        sweepy_advice: Advice,
+        decision: dict[str, Any],
+        independent_pick: dict[str, Any] | None,
+        state: dict[str, Any],
+        mdb: MasterDB,
+        *,
+        event_view: dict[str, Any] | None = None,
+        cancel_event: threading.Event | None = None,
+        on_conflict_preview: Any = None,
     ) -> tuple[Advice, str]:
         """
-        Review Sweepy's Advice. Returns (final_advice, log_summary).
+        Reconcile Sweepy's decision with Tier 1 GM rules and the blind Stage-1 independent pick.
+        If Sweepy and AGY agree -> instant consensus. If they conflict -> run Stage-2 resolution!
         """
         with self._lock:
             mode = self.mode
         if mode == "off":
             return sweepy_advice, ""
 
-        # Skip non-strategic / terminal / mid-race screens
         if sweepy_advice.category in ("continue", "searching", "error", "finish", "info"):
             return sweepy_advice, ""
 
@@ -1280,6 +1511,7 @@ class SecondBrain:
         scen_id = int(chara.get("scenario_id") or (5 if isinstance(state.get("venus_data_set"), dict) else 3))
         pyramid = parse_gm_pyramid(state) if scen_id == 5 else {}
         turn_tags = self._compute_turn_tags(sweepy_advice, state, turn, scen_id, pyramid)
+        anchor, turns_left = next_red_anchor(turn)
 
         # ---- Tier 1: Deterministic high-confidence overrides ----
         rule_adv, rule_note, force_llm_hold_red = self._apply_rules(
@@ -1307,29 +1539,65 @@ class SecondBrain:
                 final_advice=rule_adv,
                 reason=rule_note,
                 latency_ms=int((time.monotonic() - t0) * 1000),
+                independent_pick=independent_pick,
             )
             return rule_adv, rule_note
 
-        # ---- Tier 2: Live LLM Second Brain (Antigravity CLI or Gemini API) ----
-        if self.has_llm_ready():
-            if cancel_event is not None and cancel_event.is_set():
-                return sweepy_advice, ""
-            if mode == "agy":
-                llm_adv, llm_note, meta = self._review_agy(
-                    sweepy_advice,
-                    ctx,
-                    state,
-                    event_view,
-                    cancel_event=cancel_event,
+        # ---- Stage 2: Compare blind independent pick against Sweepy ----
+        ind_act = independent_pick.get("action") if isinstance(independent_pick, dict) else None
+        ind_err = str(independent_pick.get("error") or "") if isinstance(independent_pick, dict) else ""
+        src_tag = "AGY" if mode == "agy" else "Gemini"
+
+        # Guard illegal mismatches (mandatory race vs training, or event screen vs non-event)
+        if isinstance(ind_act, dict):
+            sw_is_mand_race = sweepy_advice.category == "race" and bool((sweepy_advice.action or {}).get("mandatory"))
+            if sw_is_mand_race and ind_act.get("kind") != "wisdom":
+                ind_act = dict(sweepy_advice.action)
+                independent_pick = dict(independent_pick or {}, action=ind_act, label="RACE")
+            elif sweepy_advice.category == "event" and ind_act.get("kind") != "event":
+                ind_act = None
+
+        if isinstance(ind_act, dict) and independent_pick is not None:
+            ind_reason = str(independent_pick.get("reason") or "")
+            ind_label = str(independent_pick.get("label") or _short_action_label(ind_act))
+            sw_label = _short_action_label(sweepy_advice.action, sweepy_advice.headline)
+            ind_lat = int(independent_pick.get("latency_ms") or 0)
+
+            # A) Blind Consensus! Both independently picked the exact same move!
+            if _actions_match(ind_act, sweepy_advice.action):
+                # Safety check: if Sweepy AND blind AGY both tried popping Red at turns_left <= 4, still protect!
+                if force_llm_hold_red and turns_left <= 4:
+                    fb_adv = self._fallback_hold_red(sweepy_advice, state, pyramid, turn)
+                    if fb_adv is not None:
+                        note = f"2nd Brain Rule OVERRIDE: Hold Red burst for T{anchor} ({turns_left - 1} frag turns left)"
+                        self._log_turn(
+                            ctx=ctx,
+                            state=state,
+                            sweepy_advice=sweepy_advice,
+                            sweepy_raw_decision=decision,
+                            turn_tags=turn_tags,
+                            source="rule_fallback",
+                            verdict="override",
+                            final_advice=fb_adv,
+                            reason=note,
+                            latency_ms=ind_lat,
+                            independent_pick=independent_pick,
+                        )
+                        return fb_adv, note
+
+                sub = sweepy_advice.subline
+                note = f"✓ {src_tag} agrees (blind): {ind_reason}" if ind_reason else f"✓ {src_tag} independently agreed"
+                merged_sub = f"{sub}  |  {note}" if sub else note
+                agreed_adv = Advice(
+                    category=sweepy_advice.category,
+                    headline=sweepy_advice.headline,
+                    subline=merged_sub,
+                    extra_lines=list(sweepy_advice.extra_lines),
+                    highlight_facility=sweepy_advice.highlight_facility,
+                    highlight_choice_slot=sweepy_advice.highlight_choice_slot,
+                    raw_op=sweepy_advice.raw_op,
+                    action=dict(sweepy_advice.action),
                 )
-            else:
-                llm_adv, llm_note, meta = self._review_gemini(
-                    sweepy_advice,
-                    ctx,
-                    state,
-                    event_view,
-                )
-            if llm_adv is not None:
                 self._log_turn(
                     ctx=ctx,
                     state=state,
@@ -1337,33 +1605,126 @@ class SecondBrain:
                     sweepy_raw_decision=decision,
                     turn_tags=turn_tags,
                     source=mode,
-                    verdict=str(meta.get("verdict") or "agree"),
-                    final_advice=llm_adv,
-                    reason=str(meta.get("reason") or llm_note),
-                    latency_ms=int((time.monotonic() - t0) * 1000),
-                    usage=meta.get("usage"),
-                )
-                return llm_adv, llm_note
-            if llm_note and not force_llm_hold_red:
-                self._log_turn(
-                    ctx=ctx,
-                    state=state,
-                    sweepy_advice=sweepy_advice,
-                    sweepy_raw_decision=decision,
-                    turn_tags=turn_tags,
-                    source=f"{mode}_fallback",
                     verdict="agree",
-                    final_advice=sweepy_advice,
-                    reason=llm_note,
-                    latency_ms=int((time.monotonic() - t0) * 1000),
+                    final_advice=agreed_adv,
+                    reason=ind_reason or "Blind consensus",
+                    latency_ms=ind_lat,
+                    usage=independent_pick.get("usage"),
+                    independent_pick=independent_pick,
                 )
-                return sweepy_advice, llm_note
+                return agreed_adv, f"{src_tag} BLIND CONSENSUS: {ind_reason or 'ok'}"
+
+            # B) Blind Conflict! Notify overlay immediately, then run Stage-2 conflict resolution!
+            if callable(on_conflict_preview):
+                try:
+                    on_conflict_preview(
+                        Advice(
+                            category="disagree",
+                            headline=f"SWEEPY: {sw_label}  ⚡  {src_tag}: {ind_label}",
+                            subline=f"Resolving conflict... ({src_tag}: {ind_reason})",
+                            highlight_facility=sweepy_advice.highlight_facility,
+                            highlight_choice_slot=sweepy_advice.highlight_choice_slot,
+                        )
+                    )
+                except Exception:
+                    pass
+
+            if cancel_event is not None and cancel_event.is_set():
+                return sweepy_advice, ""
+
+            resolution = self._resolve_conflict(
+                sweepy_advice,
+                independent_pick,
+                hold_red_hint=force_llm_hold_red,
+                turn=turn,
+                anchor=anchor,
+                turns_to_anchor=turns_left,
+                cancel_event=cancel_event,
+            )
+            total_lat = ind_lat + int(resolution.get("latency_ms") or 0)
+            res_reason = str(resolution.get("reason") or ind_reason)
+            winner = str(resolution.get("winner") or "sweepy")
+
+            if winner == "second_brain":
+                action_type = str(ind_act.get("kind") or "")
+                fac = str(ind_act.get("facility") or "") or None
+                slot = ind_act.get("choice_slot")
+                slot_int = int(slot) if isinstance(slot, int) and not isinstance(slot, bool) else None
+                overridden = _make_override_advice(
+                    sweepy_advice,
+                    action_type=action_type,
+                    facility=fac,
+                    choice_slot=slot_int,
+                    reason=res_reason,
+                    state=state,
+                    event_view=event_view,
+                    source_tag=f"{src_tag} beat Sweepy",
+                )
+                if overridden is not None:
+                    # Highlight resolved conflict in warm amber so user notices immediately
+                    overridden = Advice(
+                        category="disagree",
+                        headline=f"⚡ {ind_label}  (Sweepy: {sw_label})",
+                        subline=f"[{src_tag} won conflict] {res_reason}",
+                        extra_lines=list(overridden.extra_lines),
+                        highlight_facility=overridden.highlight_facility,
+                        highlight_choice_slot=overridden.highlight_choice_slot,
+                        raw_op=overridden.raw_op,
+                        action=dict(overridden.action),
+                    )
+                    self._log_turn(
+                        ctx=ctx,
+                        state=state,
+                        sweepy_advice=sweepy_advice,
+                        sweepy_raw_decision=decision,
+                        turn_tags=turn_tags,
+                        source=mode,
+                        verdict="override",
+                        final_advice=overridden,
+                        reason=res_reason,
+                        latency_ms=total_lat,
+                        usage=resolution.get("usage") or independent_pick.get("usage"),
+                        independent_pick=independent_pick,
+                        conflict_resolution=resolution,
+                    )
+                    return overridden, f"{src_tag} WON CONFLICT ({ind_label} > {sw_label}): {res_reason}"
+
+            # Winner == "sweepy" (AGY reconsidered and yielded to Sweepy's EV pick)
+            sub = sweepy_advice.subline
+            res_note = f"✓ Resolved -> Sweepy (over {src_tag} {ind_label}): {res_reason}"
+            merged_sub = f"{sub}  |  {res_note}" if sub else res_note
+            resolved_sw = Advice(
+                category=sweepy_advice.category,
+                headline=sweepy_advice.headline,
+                subline=merged_sub,
+                extra_lines=list(sweepy_advice.extra_lines),
+                highlight_facility=sweepy_advice.highlight_facility,
+                highlight_choice_slot=sweepy_advice.highlight_choice_slot,
+                raw_op=sweepy_advice.raw_op,
+                action=dict(sweepy_advice.action),
+            )
+            self._log_turn(
+                ctx=ctx,
+                state=state,
+                sweepy_advice=sweepy_advice,
+                sweepy_raw_decision=decision,
+                turn_tags=turn_tags,
+                source=mode,
+                verdict="agree",
+                final_advice=resolved_sw,
+                reason=res_reason,
+                latency_ms=total_lat,
+                usage=resolution.get("usage") or independent_pick.get("usage"),
+                independent_pick=independent_pick,
+                conflict_resolution=resolution,
+            )
+            return resolved_sw, f"CONFLICT RESOLVED -> Sweepy ({sw_label} > {ind_label}): {res_reason}"
 
         # Fallback if Hold-Red triggered while LLM was off/unavailable
         if force_llm_hold_red:
             fb_adv = self._fallback_hold_red(sweepy_advice, state, pyramid, turn)
             if fb_adv is not None:
-                note = f"2nd Brain Rule OVERRIDE: Hold Red burst for T{next_red_anchor(turn)[0]}"
+                note = f"2nd Brain Rule OVERRIDE: Hold Red burst for T{anchor}"
                 self._log_turn(
                     ctx=ctx,
                     state=state,
@@ -1377,6 +1738,22 @@ class SecondBrain:
                     latency_ms=int((time.monotonic() - t0) * 1000),
                 )
                 return fb_adv, note
+
+        if ind_err and ind_err != "cancelled":
+            note = f"2nd Brain fallback ({mode}: {ind_err[:75]})"
+            self._log_turn(
+                ctx=ctx,
+                state=state,
+                sweepy_advice=sweepy_advice,
+                sweepy_raw_decision=decision,
+                turn_tags=turn_tags,
+                source=f"{mode}_fallback",
+                verdict="agree",
+                final_advice=sweepy_advice,
+                reason=note,
+                latency_ms=int((time.monotonic() - t0) * 1000),
+            )
+            return sweepy_advice, note
 
         if mode == "rules":
             self._log_turn(
@@ -1392,6 +1769,39 @@ class SecondBrain:
                 latency_ms=int((time.monotonic() - t0) * 1000),
             )
         return sweepy_advice, ""
+
+    def review(
+        self,
+        sweepy_advice: Advice,
+        decision: dict[str, Any],
+        state: dict[str, Any],
+        mdb: MasterDB,
+        *,
+        event_view: dict[str, Any] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[Advice, str]:
+        """
+        Single-threaded convenience wrapper: runs blind independent decision (if LLM enabled)
+        and reconciles it with Sweepy + Tier 1 rules.
+        """
+        with self._lock:
+            mode = self.mode
+        if mode == "off" or sweepy_advice.category in ("continue", "searching", "error", "finish", "info"):
+            return sweepy_advice, ""
+        ind_pick = (
+            self.decide_independent(state, mdb, event_view=event_view, cancel_event=cancel_event)
+            if self.has_llm_ready()
+            else None
+        )
+        return self.reconcile(
+            sweepy_advice,
+            decision,
+            ind_pick,
+            state,
+            mdb,
+            event_view=event_view,
+            cancel_event=cancel_event,
+        )
 
     def _apply_rules(
         self,
@@ -1673,136 +2083,132 @@ class SecondBrain:
 
         return ctx
 
-    def _apply_llm_verdict(
+    def _build_independent_context(
         self,
-        parsed: dict[str, Any],
-        sweepy_advice: Advice,
         state: dict[str, Any],
+        mdb: MasterDB,
         event_view: dict[str, Any] | None,
-        *,
-        source_tag: str,
-        usage: dict[str, Any] | None = None,
-    ) -> tuple[Advice | None, str, dict[str, Any]]:
-        verdict = str(parsed.get("verdict") or "agree").strip().lower()
-        reason = str(parsed.get("reason") or "").strip()[:110]
-        meta: dict[str, Any] = {"verdict": verdict, "reason": reason, "usage": usage}
+        turn: int,
+        scen_id: int,
+        pyramid: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Build turn state for Stage 1 (completely blind — NO Sweepy pick included!)."""
+        chara = state.get("chara_info") if isinstance(state.get("chara_info"), dict) else {}
+        anchor, turns_to_anchor = next_red_anchor(turn)
+        cmd_shards = pyramid.get("command_shards") or {} if pyramid else {}
+        facs = _extract_facility_table(state, cmd_shards)
+        has_event = bool(event_view and event_view.get("choices"))
+        any_fac_enabled = any(f.get("enabled", True) for f in facs) if facs else True
+        mandatory_race_turn = (not has_event) and bool(facs) and (not any_fac_enabled)
 
-        if verdict != "override":
-            sub = sweepy_advice.subline
-            note = f"✓ 2nd Brain: {reason}" if reason else "✓ 2nd Brain agrees"
-            merged_sub = f"{sub}  |  {note}" if sub else note
-            annotated = Advice(
-                category=sweepy_advice.category,
-                headline=sweepy_advice.headline,
-                subline=merged_sub,
-                extra_lines=list(sweepy_advice.extra_lines),
-                highlight_facility=sweepy_advice.highlight_facility,
-                highlight_choice_slot=sweepy_advice.highlight_choice_slot,
-                raw_op=sweepy_advice.raw_op,
-                action=dict(sweepy_advice.action),
-            )
-            return annotated, f"{source_tag} AGREE: {reason or 'ok'}", meta
+        if has_event:
+            screen = "event"
+            available_actions = ["event"]
+        elif mandatory_race_turn:
+            screen = "mandatory_race"
+            available_actions = ["race"]
+            if pyramid and pyramid.get("ready_burst") and not pyramid.get("active_goddess"):
+                available_actions.append("wisdom")
+        else:
+            screen = "home"
+            available_actions = ["training", "rest", "outing", "infirmary", "race"]
+            if pyramid and pyramid.get("ready_burst") and not pyramid.get("active_goddess"):
+                available_actions.append("wisdom")
 
-        action_type = str(parsed.get("action_type") or "").strip().lower()
-        facility = parsed.get("facility")
-        facility_str = str(facility).strip().lower() if isinstance(facility, str) and facility.strip() else None
-        raw_slot = parsed.get("choice_slot")
-        slot_int = int(raw_slot) if isinstance(raw_slot, int) and not isinstance(raw_slot, bool) else None
+        ctx: dict[str, Any] = {
+            "screen": screen,
+            "available_actions": available_actions,
+            "mandatory_race_turn": mandatory_race_turn,
+            "trainee": mdb.card_name(chara.get("card_id")),
+            "scenario": "Grand Masters" if scen_id == 5 else "Grand Live",
+            "calendar": turn_calendar_label(turn),
+            "turn": turn,
+            "next_red_anchor_turn": anchor,
+            "turns_until_red_anchor": turns_to_anchor,
+            "energy": f"{chara.get('vital', 0)}/{chara.get('max_vital', 100)}",
+            "mood": int(chara.get("motivation") or 3),
+            "sp": int(chara.get("skill_point") or 0),
+            "stats": {
+                "spd": f"{chara.get('speed', 0)}/{chara.get('max_speed', 1500)}",
+                "sta": f"{chara.get('stamina', 0)}/{chara.get('max_stamina', 1400)}",
+                "pow": f"{chara.get('power', 0)}/{chara.get('max_power', 1500)}",
+                "gut": f"{chara.get('guts', 0)}/{chara.get('max_guts', 1300)}",
+                "wit": f"{chara.get('wiz', 0)}/{chara.get('max_wiz', 1300)}",
+            },
+        }
+        if pyramid:
+            other_shards = _extract_other_command_shards(cmd_shards)
+            gm_pyr_ctx: dict[str, Any] = {
+                "goddess_levels": pyramid["levels"],
+                "active_goddess": pyramid["active_goddess"],
+                "ready_burst": pyramid["ready_burst"],
+                "projected_burst": pyramid["projected_burst"],
+                "bottom_count": pyramid["bottom_count"],
+                "bottom_slots": {str(k): v for k, v in sorted((pyramid.get("bottom_slots") or {}).items())},
+                "slot1": pyramid["slot1"],
+                "slot5": pyramid["slot5"],
+                "counts": pyramid["counts"],
+                "red_locked": pyramid["red_locked"],
+            }
+            if other_shards:
+                gm_pyr_ctx["other_command_shards"] = other_shards
+            ctx["gm_pyramid"] = gm_pyr_ctx
 
-        overridden = _make_override_advice(
-            sweepy_advice,
-            action_type=action_type,
-            facility=facility_str,
-            choice_slot=slot_int,
-            reason=reason or "Strategic override",
-            state=state,
-            event_view=event_view,
-            source_tag=source_tag,
-        )
-        if overridden is not None:
-            return overridden, f"{source_tag} OVERRIDE -> {overridden.headline} ({reason})", meta
-        return None, "", meta
+        if not has_event:
+            ctx["facilities"] = facs
+        else:
+            ctx["active_event"] = event_view
 
-    def _review_agy(
+        return ctx
+
+    def _call_llm_json(
         self,
-        sweepy_advice: Advice,
-        ctx: dict[str, Any],
-        state: dict[str, Any],
-        event_view: dict[str, Any] | None,
+        mode: str,
+        first_prompt: str,
+        followup_prompt: str,
         *,
+        gemini_prompt: str,
         cancel_event: threading.Event | None = None,
-    ) -> tuple[Advice | None, str, dict[str, Any]]:
-        try:
-            sess = self._get_agy_session()
-            if sess is None:
-                return None, "2nd Brain: agy CLI not found — using built-in GM Rules", {}
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, str]:
+        """Shared low-level JSON caller for both persistent `agy` and direct `gemini`."""
+        if mode == "agy":
+            try:
+                sess = self._get_agy_session()
+                if sess is None:
+                    return None, None, "agy CLI not found"
+                res, err = sess.ask(first_prompt, followup_prompt, cancel_event=cancel_event)
+                if err == "cancelled":
+                    return None, None, "cancelled"
+                if err or not isinstance(res, dict):
+                    low = (err or "").lower()
+                    if any(tok in low for tok in ("quota", "authentication required", "not authenticated", "login")):
+                        with self._lock:
+                            self._llm_exhausted = True
+                    return None, None, err or "empty response"
+                status = str(res.get("status") or "").upper()
+                if status and status != "SUCCESS":
+                    err_txt = str(res.get("error") or status)
+                    low = err_txt.lower()
+                    if any(tok in low for tok in ("quota", "limit", "auth", "exhausted", "credit")):
+                        with self._lock:
+                            self._llm_exhausted = True
+                    return None, None, err_txt
+                raw_text = str(res.get("response") or "").strip()
+                parsed = _extract_json_object(raw_text)
+                usage = res.get("usage") if isinstance(res.get("usage"), dict) else None
+                if not isinstance(parsed, dict):
+                    return None, usage, "non-JSON response"
+                return parsed, usage, ""
+            except Exception as exc:
+                return None, None, f"{type(exc).__name__}: {str(exc)[:70]}"
 
-            turn_json = json.dumps(ctx, ensure_ascii=False)
-            first_prompt = (
-                f"{SECOND_BRAIN_SYSTEM_PROMPT}\n"
-                "CRITICAL OPERATING CONSTRAINTS:\n"
-                "- Do NOT call any tools, do NOT read or edit any files, do NOT run any commands.\n"
-                "- For this turn AND every subsequent turn message in this career session, reply ONLY "
-                "with the single raw JSON object (no markdown fences, no commentary).\n\n"
-                f"TURN STATE:\n{turn_json}"
-            )
-            followup_prompt = (
-                "Next turn in this career (no tools; reply ONLY with the single raw JSON object):\n"
-                f"{turn_json}"
-            )
-
-            res, err = sess.ask(first_prompt, followup_prompt, cancel_event=cancel_event)
-            if err == "cancelled":
-                return None, "", {}
-            if err or not isinstance(res, dict):
-                low = (err or "").lower()
-                if any(tok in low for tok in ("quota", "authentication required", "not authenticated", "login")):
-                    with self._lock:
-                        self._llm_exhausted = True
-                    return None, f"2nd Brain: agy unavailable ({err[:75]}) — using built-in GM Rules", {}
-                return None, f"2nd Brain fallback (agy: {err[:80]})", {}
-
-            status = str(res.get("status") or "").upper()
-            if status and status != "SUCCESS":
-                err_txt = str(res.get("error") or status)
-                low = err_txt.lower()
-                if any(tok in low for tok in ("quota", "limit", "auth", "exhausted", "credit")):
-                    with self._lock:
-                        self._llm_exhausted = True
-                    return None, f"2nd Brain: agy quota/auth ({err_txt[:70]}) — using built-in GM Rules", {}
-                return None, f"2nd Brain fallback (agy {status}: {err_txt[:70]})", {}
-
-            raw_text = str(res.get("response") or "").strip()
-            parsed = _extract_json_object(raw_text)
-            if not isinstance(parsed, dict):
-                return None, "2nd Brain fallback (agy returned non-JSON)", {}
-
-            usage = res.get("usage") if isinstance(res.get("usage"), dict) else None
-            return self._apply_llm_verdict(
-                parsed,
-                sweepy_advice,
-                state,
-                event_view,
-                source_tag="AGY 2nd Brain",
-                usage=usage,
-            )
-        except Exception as exc:
-            return None, f"2nd Brain fallback (agy error: {type(exc).__name__}: {str(exc)[:70]})", {}
-
-    def _review_gemini(
-        self,
-        sweepy_advice: Advice,
-        ctx: dict[str, Any],
-        state: dict[str, Any],
-        event_view: dict[str, Any] | None,
-    ) -> tuple[Advice | None, str, dict[str, Any]]:
+        # Direct Gemini API
         try:
             client = self._get_client()
             if client is None:
-                return None, "", {}
+                return None, None, "no Gemini API key"
             from google.genai import types
 
-            prompt = json.dumps(ctx, ensure_ascii=False)
             cfg_kwargs: dict[str, Any] = {
                 "system_instruction": SECOND_BRAIN_SYSTEM_PROMPT,
                 "response_mime_type": "application/json",
@@ -1816,25 +2222,18 @@ class SecondBrain:
 
             resp = client.models.generate_content(
                 model=self.model,
-                contents=prompt,
+                contents=gemini_prompt,
                 config=types.GenerateContentConfig(**cfg_kwargs),
             )
             raw_text = str(getattr(resp, "text", "") or "").strip()
             parsed = _extract_json_object(raw_text)
             if not isinstance(parsed, dict):
-                return None, "", {}
-
-            return self._apply_llm_verdict(
-                parsed,
-                sweepy_advice,
-                state,
-                event_view,
-                source_tag="Gemini 2nd Brain",
-            )
+                return None, None, "non-JSON response"
+            return parsed, None, ""
         except Exception as exc:
             err_txt = str(exc)
             if "402" in err_txt or "RESOURCE_EXHAUSTED" in err_txt or "credits are depleted" in err_txt.lower():
                 with self._lock:
                     self._llm_exhausted = True
-                return None, "2nd Brain: Gemini credits depleted (402) — using built-in GM Rules", {}
-            return None, f"2nd Brain fallback (Gemini error: {type(exc).__name__}: {err_txt[:80]})", {}
+                return None, None, "Gemini credits depleted (402)"
+            return None, None, f"{type(exc).__name__}: {err_txt[:70]}"

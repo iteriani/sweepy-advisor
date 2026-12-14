@@ -52,6 +52,7 @@ CATEGORY_COLORS: dict[str, str] = {
     "lesson": "#00cec9",
     "concert": "#fd79a8",
     "wisdom": "#f1c40f",
+    "disagree": "#e056fd",
     "skills": "#74b9ff",
     "evolve": "#a29bfe",
     "minigame": "#e67e22",

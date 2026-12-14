@@ -1066,6 +1066,30 @@ class AdvisorEngine:
         max_skill_skips = 12
         transient_retries = 0
 
+        # Launch Stage-1 blind Second Brain in PARALLEL with Sweepy so it cannot glaze Sweepy
+        with self._lock:
+            ev_view_snap = dict(self._last_event_view) if isinstance(self._last_event_view, dict) else None
+        ind_result: list[dict[str, Any] | None] = [None]
+        ind_thread: threading.Thread | None = None
+        if (
+            self.second_brain.has_llm_ready()
+            and not isinstance(state_snapshot.get("single_mode_finish_common"), dict)
+        ):
+            def _ind_worker() -> None:
+                ind_result[0] = self.second_brain.decide_independent(
+                    state_snapshot,
+                    self.mdb,
+                    event_view=ev_view_snap,
+                    cancel_event=cancel_ev,
+                )
+
+            ind_thread = threading.Thread(
+                target=_ind_worker,
+                name=f"second-brain-t{turn}",
+                daemon=True,
+            )
+            ind_thread.start()
+
         while True:
             if _is_stale():
                 return
@@ -1243,26 +1267,47 @@ class AdvisorEngine:
                 }
 
             adv = format_decision(decision, state_snapshot, self.mdb, burn_clocks=burn_clocks)
-            ev_view_snap = dict(self._last_event_view) if isinstance(self._last_event_view, dict) else None
-            use_llm_preview = self.second_brain.has_llm_ready() and adv.category not in ("continue", "searching", "error", "finish", "info")
-            if use_llm_preview:
+            if ev_view_snap is None and isinstance(self._last_event_view, dict):
+                ev_view_snap = dict(self._last_event_view)
+            waiting_on_ind = (
+                ind_thread is not None
+                and ind_thread.is_alive()
+                and adv.category not in ("continue", "searching", "error", "finish", "info")
+            )
+            if waiting_on_ind:
                 self._emit(
                     "advice",
                     advice=Advice(
                         category="searching",
                         headline=f"SWEEPY: {adv.headline}",
-                        subline=f"Consulting {self.second_brain.llm_backend_label()} 2nd Brain...",
+                        subline=f"Waiting for parallel {self.second_brain.llm_backend_label()} pick...",
                     ),
                 )
 
-        # Stage 2: Second Brain review (outside self._lock so network I/O never blocks Frida)
-        final_adv, sb_log = self.second_brain.review(
+        # Wait for the parallel blind Second Brain pick (usually already done or <1s left!)
+        if ind_thread is not None and adv.category not in ("continue", "searching", "error", "finish", "info"):
+            while ind_thread.is_alive():
+                if _is_stale():
+                    return
+                ind_thread.join(timeout=0.15)
+
+        if _is_stale():
+            return
+
+        def _on_conflict_preview(preview_adv: Advice) -> None:
+            if not _is_stale():
+                self._emit("advice", advice=preview_adv)
+
+        # Stage 2: Reconcile Sweepy vs blind Second Brain (instant on consensus; Stage-2 resolution on conflict!)
+        final_adv, sb_log = self.second_brain.reconcile(
             adv,
             decision,
+            ind_result[0],
             state_snapshot,
             self.mdb,
             event_view=ev_view_snap,
             cancel_event=cancel_ev,
+            on_conflict_preview=_on_conflict_preview,
         )
 
         with self._lock:
