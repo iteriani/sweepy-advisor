@@ -347,6 +347,7 @@ EXPERT STRATEGY & USER PRIORITIES (HIGHEST PRIORITY FIRST):
    - BLUE BURST: Every card on that facility gives a hint + bond + 20 SP (25 SP on Wit) AND GUARANTEES Ancestors post-training event if Ancestors is present! Huge value on 3-4+ stacked cards or with Ancestors.
    - YELLOW BURST: Weakest burst (forces all cards to rainbow). Best popped on a sub-training with 0-1 matching cards to catch up lagging stats, NOT on an already-rainbowing facility. Don't stall Yellow and block your next Wisdom chain!
 4. ENERGY, RESTING & ANCESTORS DATES:
+   - FIRST TWO TURNS (T1-T2): Prioritize keeping energy high (e.g., Recreation/Outing for Mood Up, or Wit training) unless there is a giga training (e.g., 3-4+ stacked partners / Ancestors bond stack).
    - Before Ancestors dates unlock: rest below ~45% energy, or 1 turn early around <=60% if Rest shows a double fragment (`double: true`).
    - Once Ancestors dates unlock: prefer Ancestors dates ("outing") + Wit clicks over Rest (only 1-2 Rests per run).
    - Save Ancestors Date #2 (Godolphin, heals ALL negative statuses) until after Date #1 (Darley, +45 energy/+24 SP) & Date #3 (Byerley, +32 energy/+4 max energy) unless curing an active debuff.
