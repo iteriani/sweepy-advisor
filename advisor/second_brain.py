@@ -2,11 +2,282 @@ from __future__ import annotations
 
 import json
 import os
+import queue
+import re
+import shutil
+import subprocess
+import sys
 import threading
+import time
+from datetime import datetime
+from pathlib import Path
 from typing import Any
 
+from advisor.config import PROJECT_ROOT
 from advisor.formatter import Advice, COMMAND_LABELS
 from advisor.mdb import MasterDB
+
+DEFAULT_AGY_MODEL = "gemini-4-hydrogen-low"
+DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
+
+_AGY_MODEL_ALIASES: dict[str, str] = {
+    "gemini-4-hydrogen": "gemini-4-hydrogen-low",
+    "gemini-4-carbon": "gemini-4-carbon-low",
+    "gemini-4-neon": "gemini-4-neon-low",
+    "claude-sonnet-5-5": "claude-sonnet-5-5-low",
+    "claude-opus-5-5": "claude-opus-5-5-low",
+}
+
+
+def find_agy_binary() -> str | None:
+    """Locate the official Antigravity CLI (`agy`) binary if installed."""
+    found = shutil.which("agy")
+    if found:
+        return found
+    candidates: list[Path] = []
+    local_app = os.environ.get("LOCALAPPDATA")
+    if local_app:
+        candidates.append(Path(local_app) / "agy" / "bin" / "agy.exe")
+    home = Path.home()
+    candidates.extend([
+        home / "AppData" / "Local" / "agy" / "bin" / "agy.exe",
+        home / ".local" / "bin" / "agy",
+        home / ".local" / "bin" / "agy.exe",
+    ])
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
+def resolve_agy_model(model: str) -> str:
+    m = str(model or DEFAULT_AGY_MODEL).strip()
+    if not m:
+        return DEFAULT_AGY_MODEL
+    return _AGY_MODEL_ALIASES.get(m.lower(), m)
+
+
+def _extract_json_object(raw_text: str) -> dict[str, Any] | None:
+    """Parse a JSON object from raw model text (tolerating markdown fences or preamble)."""
+    txt = str(raw_text or "").strip()
+    if not txt:
+        return None
+    # Strip fenced code block if present
+    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", txt, flags=re.DOTALL | re.IGNORECASE)
+    if fence:
+        try:
+            obj = json.loads(fence.group(1))
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            pass
+    try:
+        obj = json.loads(txt)
+        if isinstance(obj, dict):
+            return obj
+    except json.JSONDecodeError:
+        pass
+    # Last resort: find the outermost {...} slice
+    start = txt.find("{")
+    end = txt.rfind("}")
+    if start != -1 and end > start:
+        try:
+            obj = json.loads(txt[start : end + 1])
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            pass
+    return None
+
+
+class _AgyStreamSession:
+    """
+    Persistent headless Antigravity CLI (`agy`) session using
+    `--input-format stream-json --output-format stream-json`.
+
+    Keeps a single warm `agy` process per career so turns avoid process startup
+    latency, benefit from prompt caching, and retain career-long memory.
+    """
+
+    def __init__(
+        self,
+        binary: str,
+        model: str,
+        *,
+        max_turns: int = 88,
+        timeout_sec: float = 28.0,
+    ) -> None:
+        self.binary = binary
+        self.model = model
+        self.max_turns = max_turns
+        self.timeout_sec = timeout_sec
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen[str] | None = None
+        self._events: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        self._reader_thread: threading.Thread | None = None
+        self._stderr_tail: list[str] = []
+        self._turn_count: int = 0
+        self.conversation_id: str = ""
+
+    def _ensure_started(self) -> None:
+        if self._proc is not None and self._proc.poll() is None and self._turn_count < self.max_turns:
+            return
+        self.close()
+        self._events = queue.Queue()
+        self._stderr_tail = []
+        self._turn_count = 0
+        self.conversation_id = ""
+        cmd = [
+            self.binary,
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--model",
+            self.model,
+            "--disable-slash-commands",
+        ]
+        popen_kwargs: dict[str, Any] = {
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "bufsize": 1,
+        }
+        if sys.platform == "win32":
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
+        proc = subprocess.Popen(cmd, **popen_kwargs)
+        self._proc = proc
+
+        def _read_stdout() -> None:
+            assert proc.stdout is not None
+            try:
+                for raw_line in proc.stdout:
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    try:
+                        ev = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(ev, dict):
+                        self._events.put(ev)
+            except Exception:
+                pass
+            finally:
+                self._events.put(None)
+
+        def _read_stderr() -> None:
+            assert proc.stderr is not None
+            try:
+                for raw_line in proc.stderr:
+                    s = raw_line.strip()
+                    if s:
+                        self._stderr_tail.append(s)
+                        if len(self._stderr_tail) > 12:
+                            self._stderr_tail.pop(0)
+            except Exception:
+                pass
+
+        self._reader_thread = threading.Thread(target=_read_stdout, name="agy-stdout", daemon=True)
+        self._reader_thread.start()
+        threading.Thread(target=_read_stderr, name="agy-stderr", daemon=True).start()
+
+    def ask(
+        self,
+        first_turn_prompt: str,
+        followup_prompt: str,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[dict[str, Any] | None, str]:
+        """
+        Send one turn to the persistent `agy` session and wait for its `result` event.
+        Returns (result_payload_dict_or_None, error_message_if_any).
+        """
+        with self._lock:
+            self._ensure_started()
+            proc = self._proc
+            if proc is None or proc.stdin is None:
+                return None, "agy process failed to start"
+
+            # Drain any leftover init/stale events before writing our prompt
+            while True:
+                try:
+                    ev = self._events.get_nowait()
+                    if isinstance(ev, dict) and ev.get("event") == "init" and ev.get("conversation_id"):
+                        self.conversation_id = str(ev["conversation_id"])
+                except queue.Empty:
+                    break
+
+            prompt_text = first_turn_prompt if self._turn_count == 0 else followup_prompt
+            msg = json.dumps({"event": "user", "message": {"content": prompt_text}}, ensure_ascii=False)
+            try:
+                proc.stdin.write(msg + "\n")
+                proc.stdin.flush()
+            except OSError as exc:
+                self.close()
+                return None, f"agy stdin error: {exc}"
+
+            self._turn_count += 1
+            deadline = time.monotonic() + self.timeout_sec
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    # Restart cleanly next time so stdout stays synchronized
+                    self.close()
+                    return None, "cancelled"
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    self.close()
+                    return None, f"agy timed out after {int(self.timeout_sec)}s"
+                try:
+                    ev = self._events.get(timeout=min(0.2, rem))
+                except queue.Empty:
+                    if proc.poll() is not None:
+                        tail = " | ".join(self._stderr_tail[-3:])
+                        self.close()
+                        return None, f"agy exited ({proc.returncode}): {tail or 'unexpected EOF'}"
+                    continue
+
+                if ev is None:
+                    tail = " | ".join(self._stderr_tail[-3:])
+                    self.close()
+                    return None, f"agy stream closed: {tail or 'EOF'}"
+
+                etype = ev.get("event")
+                if etype == "init" and ev.get("conversation_id"):
+                    self.conversation_id = str(ev["conversation_id"])
+                elif etype == "result":
+                    res = ev.get("result") if isinstance(ev.get("result"), dict) else ev
+                    if isinstance(res, dict) and res.get("conversation_id"):
+                        self.conversation_id = str(res["conversation_id"])
+                    return res, ""
+                elif etype == "error":
+                    err_txt = str(ev.get("error") or ev.get("message") or ev)
+                    self.close()
+                    return None, err_txt
+
+    def close(self) -> None:
+        proc = self._proc
+        self._proc = None
+        self._turn_count = 0
+        if proc is not None:
+            try:
+                if proc.stdin is not None and not proc.stdin.closed:
+                    proc.stdin.close()
+            except Exception:
+                pass
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    proc.wait(timeout=2.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
 
 # Mapping from single_mode_venus_spirit_group in master.mdb
 # 1..6 -> 9040 (Red / Darley Arabian)
@@ -357,35 +628,60 @@ class SecondBrain:
     """
     Two-tier Second Brain that reviews Sweepy's recommendation:
       1. Fast deterministic Grand Masters minmaxxer rules (Senior New Year -> SP,
-         Pop Red on T48/T72/T78 before racing, Hold Red on T46-47/T70-71/T76-77).
-      2. Live Gemini API review (`gemini-2.5-flash`) with full pyramid/facility/event
-         context and Victoria Frontier + EGoose strategy.
+         Pop Red on T48/T72/T78 before racing, Hold Red on T46-47/T70-71/T76-77,
+         Red shard locking in Oct-Dec & GM Finale prep windows).
+      2. Live LLM review via either:
+           - `"agy"`: persistent headless Antigravity CLI (`agy --input-format stream-json`),
+             using your signed-in Antigravity plan quota with prompt caching & run memory.
+           - `"gemini"`: direct Gemini API (`google-genai`) via `GEMINI_API_KEY`.
+    Also logs every reviewed turn to `snapshots/second_brain_logs/run_<ts>.jsonl`
+    for post-run reflection and recursive prompt/rule improvement.
     """
 
     def __init__(
         self,
         *,
-        mode: str = "gemini",
+        mode: str = "agy",
         api_key: str = "",
-        model: str = "gemini-4-hydrogen",
+        model: str = DEFAULT_AGY_MODEL,
+        agy_binary: str | None = None,
+        log_dir: Path | str | None = None,
     ) -> None:
         self._lock = threading.RLock()
-        self.mode = self._norm_mode(mode)  # "gemini" | "rules" | "off"
+        self.mode = self._norm_mode(mode)  # "agy" | "gemini" | "rules" | "off"
         self.api_key = str(api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
-        self.model = str(model or "gemini-4-hydrogen").strip() or "gemini-4-hydrogen"
+        self.model = str(model or DEFAULT_AGY_MODEL).strip() or DEFAULT_AGY_MODEL
+        self._agy_binary: str | None = agy_binary if agy_binary is not None else find_agy_binary()
+        self._agy_session: _AgyStreamSession | None = None
         self._client: Any = None
         self._llm_exhausted: bool = False
+        self._log_dir = Path(log_dir) if log_dir is not None else (PROJECT_ROOT / "snapshots" / "second_brain_logs")
+        self._run_log_path: Path | None = None
 
     @staticmethod
     def _norm_mode(raw: Any) -> str:
-        val = str(raw or "gemini").strip().lower()
-        return val if val in ("gemini", "rules", "off") else "gemini"
+        val = str(raw or "agy").strip().lower()
+        return val if val in ("agy", "gemini", "rules", "off") else "agy"
 
-    def configure(self, *, mode: str | None = None, api_key: str | None = None, model: str | None = None) -> None:
+    def configure(
+        self,
+        *,
+        mode: str | None = None,
+        api_key: str | None = None,
+        model: str | None = None,
+    ) -> None:
+        old_agy: _AgyStreamSession | None = None
         with self._lock:
             if mode is not None:
-                self.mode = self._norm_mode(mode)
-                self._llm_exhausted = False
+                new_mode = self._norm_mode(mode)
+                if new_mode != self.mode:
+                    self.mode = new_mode
+                    self._llm_exhausted = False
+                    if new_mode == "agy" and not self._agy_binary:
+                        self._agy_binary = find_agy_binary()
+                    if new_mode != "agy" and self._agy_session is not None:
+                        old_agy = self._agy_session
+                        self._agy_session = None
             if api_key is not None:
                 new_key = str(api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
                 if new_key != self.api_key:
@@ -393,8 +689,27 @@ class SecondBrain:
                     self._client = None
                     self._llm_exhausted = False
             if model is not None:
-                self.model = str(model or "gemini-4-hydrogen").strip() or "gemini-4-hydrogen"
-                self._llm_exhausted = False
+                new_model = str(model or DEFAULT_AGY_MODEL).strip() or DEFAULT_AGY_MODEL
+                if new_model != self.model:
+                    self.model = new_model
+                    self._llm_exhausted = False
+                    if self._agy_session is not None:
+                        old_agy = self._agy_session
+                        self._agy_session = None
+        if old_agy is not None:
+            old_agy.close()
+
+    def reset_session(self) -> None:
+        """Reset persistent career LLM session & start a fresh reflection log file."""
+        with self._lock:
+            sess = self._agy_session
+            self._agy_session = None
+            self._run_log_path = None
+        if sess is not None:
+            sess.close()
+
+    def close(self) -> None:
+        self.reset_session()
 
     def _get_client(self) -> Any:
         with self._lock:
@@ -405,9 +720,81 @@ class SecondBrain:
                 self._client = genai.Client(api_key=self.api_key)
             return self._client
 
+    def _get_agy_session(self) -> _AgyStreamSession | None:
+        with self._lock:
+            if not self._agy_binary:
+                self._agy_binary = find_agy_binary()
+            if not self._agy_binary:
+                return None
+            eff_model = resolve_agy_model(self.model)
+            if self._agy_session is None or self._agy_session.model != eff_model:
+                if self._agy_session is not None:
+                    self._agy_session.close()
+                self._agy_session = _AgyStreamSession(self._agy_binary, eff_model)
+            return self._agy_session
+
     def has_llm_ready(self) -> bool:
         with self._lock:
-            return self.mode == "gemini" and bool(self.api_key) and not self._llm_exhausted
+            if self._llm_exhausted:
+                return False
+            if self.mode == "agy":
+                if not self._agy_binary:
+                    self._agy_binary = find_agy_binary()
+                return bool(self._agy_binary)
+            if self.mode == "gemini":
+                return bool(self.api_key)
+            return False
+
+    def llm_backend_label(self) -> str:
+        with self._lock:
+            if self.mode == "agy":
+                return f"Antigravity ({resolve_agy_model(self.model)})"
+            if self.mode == "gemini":
+                return f"Gemini ({self.model})"
+            return self.mode
+
+    def _log_turn(
+        self,
+        *,
+        ctx: dict[str, Any],
+        source: str,
+        verdict: str,
+        final_advice: Advice,
+        reason: str,
+        latency_ms: int,
+        usage: dict[str, Any] | None = None,
+    ) -> None:
+        try:
+            with self._lock:
+                if self._run_log_path is None:
+                    self._log_dir.mkdir(parents=True, exist_ok=True)
+                    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+                    self._run_log_path = self._log_dir / f"run_{ts}.jsonl"
+                path = self._run_log_path
+                eff_model = resolve_agy_model(self.model) if self.mode == "agy" else self.model
+                cur_mode = self.mode
+
+            rec: dict[str, Any] = {
+                "ts": datetime.now().isoformat(timespec="seconds"),
+                "context": ctx,
+                "second_brain": {
+                    "mode": cur_mode,
+                    "model": eff_model,
+                    "source": source,
+                    "verdict": verdict,
+                    "final_headline": final_advice.headline,
+                    "final_category": final_advice.category,
+                    "final_action": final_advice.action,
+                    "reason": reason,
+                    "latency_ms": latency_ms,
+                },
+            }
+            if usage:
+                rec["second_brain"]["usage"] = usage
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
 
     def review(
         self,
@@ -431,6 +818,7 @@ class SecondBrain:
         if sweepy_advice.category in ("continue", "searching", "error", "finish", "info"):
             return sweepy_advice, ""
 
+        t0 = time.monotonic()
         chara = state.get("chara_info") if isinstance(state.get("chara_info"), dict) else {}
         turn = int(chara.get("turn") or 0)
         scen_id = int(chara.get("scenario_id") or (5 if isinstance(state.get("venus_data_set"), dict) else 3))
@@ -440,34 +828,92 @@ class SecondBrain:
         rule_adv, rule_note, force_llm_hold_red = self._apply_rules(
             sweepy_advice, state, mdb, event_view, turn, scen_id, pyramid
         )
+        ctx = self._build_context(
+            sweepy_advice,
+            state,
+            mdb,
+            event_view,
+            turn,
+            scen_id,
+            pyramid,
+            hold_red_hint=force_llm_hold_red,
+        )
         if rule_adv is not None:
+            self._log_turn(
+                ctx=ctx,
+                source="rule",
+                verdict="override",
+                final_advice=rule_adv,
+                reason=rule_note,
+                latency_ms=int((time.monotonic() - t0) * 1000),
+            )
             return rule_adv, rule_note
 
-        # ---- Tier 2: Live Gemini Second Brain ----
+        # ---- Tier 2: Live LLM Second Brain (Antigravity CLI or Gemini API) ----
         if self.has_llm_ready():
             if cancel_event is not None and cancel_event.is_set():
                 return sweepy_advice, ""
-            llm_adv, llm_note = self._review_gemini(
-                sweepy_advice,
-                state,
-                mdb,
-                event_view,
-                turn,
-                scen_id,
-                pyramid,
-                hold_red_hint=force_llm_hold_red,
-            )
+            if mode == "agy":
+                llm_adv, llm_note, meta = self._review_agy(
+                    sweepy_advice,
+                    ctx,
+                    state,
+                    event_view,
+                    cancel_event=cancel_event,
+                )
+            else:
+                llm_adv, llm_note, meta = self._review_gemini(
+                    sweepy_advice,
+                    ctx,
+                    state,
+                    event_view,
+                )
             if llm_adv is not None:
+                self._log_turn(
+                    ctx=ctx,
+                    source=mode,
+                    verdict=str(meta.get("verdict") or "agree"),
+                    final_advice=llm_adv,
+                    reason=str(meta.get("reason") or llm_note),
+                    latency_ms=int((time.monotonic() - t0) * 1000),
+                    usage=meta.get("usage"),
+                )
                 return llm_adv, llm_note
             if llm_note and not force_llm_hold_red:
+                self._log_turn(
+                    ctx=ctx,
+                    source=f"{mode}_fallback",
+                    verdict="agree",
+                    final_advice=sweepy_advice,
+                    reason=llm_note,
+                    latency_ms=int((time.monotonic() - t0) * 1000),
+                )
                 return sweepy_advice, llm_note
 
-        # Fallback if Hold-Red triggered while Gemini was off/unavailable
+        # Fallback if Hold-Red triggered while LLM was off/unavailable
         if force_llm_hold_red:
             fb_adv = self._fallback_hold_red(sweepy_advice, state, pyramid, turn)
             if fb_adv is not None:
-                return fb_adv, f"2nd Brain Rule OVERRIDE: Hold Red burst for T{next_red_anchor(turn)[0]}"
+                note = f"2nd Brain Rule OVERRIDE: Hold Red burst for T{next_red_anchor(turn)[0]}"
+                self._log_turn(
+                    ctx=ctx,
+                    source="rule_fallback",
+                    verdict="override",
+                    final_advice=fb_adv,
+                    reason=note,
+                    latency_ms=int((time.monotonic() - t0) * 1000),
+                )
+                return fb_adv, note
 
+        if mode == "rules":
+            self._log_turn(
+                ctx=ctx,
+                source="rules",
+                verdict="agree",
+                final_advice=sweepy_advice,
+                reason="No rule override triggered",
+                latency_ms=int((time.monotonic() - t0) * 1000),
+            )
         return sweepy_advice, ""
 
     def _apply_rules(
@@ -631,7 +1077,7 @@ class SecondBrain:
             source_tag="2nd Brain",
         )
 
-    def _build_prompt(
+    def _build_context(
         self,
         sweepy_advice: Advice,
         state: dict[str, Any],
@@ -642,7 +1088,7 @@ class SecondBrain:
         pyramid: dict[str, Any],
         *,
         hold_red_hint: bool,
-    ) -> str:
+    ) -> dict[str, Any]:
         chara = state.get("chara_info") if isinstance(state.get("chara_info"), dict) else {}
         anchor, turns_to_anchor = next_red_anchor(turn)
         ctx: dict[str, Any] = {
@@ -694,43 +1140,144 @@ class SecondBrain:
                 f"anchor T{anchor}! Strongly prefer OVERRIDING to a safe training or rest so Red is held for T{anchor}."
             )
 
-        return json.dumps(ctx, ensure_ascii=False)
+        return ctx
+
+    def _apply_llm_verdict(
+        self,
+        parsed: dict[str, Any],
+        sweepy_advice: Advice,
+        state: dict[str, Any],
+        event_view: dict[str, Any] | None,
+        *,
+        source_tag: str,
+        usage: dict[str, Any] | None = None,
+    ) -> tuple[Advice | None, str, dict[str, Any]]:
+        verdict = str(parsed.get("verdict") or "agree").strip().lower()
+        reason = str(parsed.get("reason") or "").strip()[:110]
+        meta: dict[str, Any] = {"verdict": verdict, "reason": reason, "usage": usage}
+
+        if verdict != "override":
+            sub = sweepy_advice.subline
+            note = f"✓ 2nd Brain: {reason}" if reason else "✓ 2nd Brain agrees"
+            merged_sub = f"{sub}  |  {note}" if sub else note
+            annotated = Advice(
+                category=sweepy_advice.category,
+                headline=sweepy_advice.headline,
+                subline=merged_sub,
+                extra_lines=list(sweepy_advice.extra_lines),
+                highlight_facility=sweepy_advice.highlight_facility,
+                highlight_choice_slot=sweepy_advice.highlight_choice_slot,
+                raw_op=sweepy_advice.raw_op,
+                action=dict(sweepy_advice.action),
+            )
+            return annotated, f"{source_tag} AGREE: {reason or 'ok'}", meta
+
+        action_type = str(parsed.get("action_type") or "").strip().lower()
+        facility = parsed.get("facility")
+        facility_str = str(facility).strip().lower() if isinstance(facility, str) and facility.strip() else None
+        raw_slot = parsed.get("choice_slot")
+        slot_int = int(raw_slot) if isinstance(raw_slot, int) and not isinstance(raw_slot, bool) else None
+
+        overridden = _make_override_advice(
+            sweepy_advice,
+            action_type=action_type,
+            facility=facility_str,
+            choice_slot=slot_int,
+            reason=reason or "Strategic override",
+            state=state,
+            event_view=event_view,
+            source_tag=source_tag,
+        )
+        if overridden is not None:
+            return overridden, f"{source_tag} OVERRIDE -> {overridden.headline} ({reason})", meta
+        return None, "", meta
+
+    def _review_agy(
+        self,
+        sweepy_advice: Advice,
+        ctx: dict[str, Any],
+        state: dict[str, Any],
+        event_view: dict[str, Any] | None,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[Advice | None, str, dict[str, Any]]:
+        try:
+            sess = self._get_agy_session()
+            if sess is None:
+                return None, "2nd Brain: agy CLI not found — using built-in GM Rules", {}
+
+            turn_json = json.dumps(ctx, ensure_ascii=False)
+            first_prompt = (
+                f"{SECOND_BRAIN_SYSTEM_PROMPT}\n"
+                "CRITICAL OPERATING CONSTRAINTS:\n"
+                "- Do NOT call any tools, do NOT read or edit any files, do NOT run any commands.\n"
+                "- For this turn AND every subsequent turn message in this career session, reply ONLY "
+                "with the single raw JSON object (no markdown fences, no commentary).\n\n"
+                f"TURN STATE:\n{turn_json}"
+            )
+            followup_prompt = (
+                "Next turn in this career (no tools; reply ONLY with the single raw JSON object):\n"
+                f"{turn_json}"
+            )
+
+            res, err = sess.ask(first_prompt, followup_prompt, cancel_event=cancel_event)
+            if err == "cancelled":
+                return None, "", {}
+            if err or not isinstance(res, dict):
+                low = (err or "").lower()
+                if any(tok in low for tok in ("quota", "authentication required", "not authenticated", "login")):
+                    with self._lock:
+                        self._llm_exhausted = True
+                    return None, f"2nd Brain: agy unavailable ({err[:75]}) — using built-in GM Rules", {}
+                return None, f"2nd Brain fallback (agy: {err[:80]})", {}
+
+            status = str(res.get("status") or "").upper()
+            if status and status != "SUCCESS":
+                err_txt = str(res.get("error") or status)
+                low = err_txt.lower()
+                if any(tok in low for tok in ("quota", "limit", "auth", "exhausted", "credit")):
+                    with self._lock:
+                        self._llm_exhausted = True
+                    return None, f"2nd Brain: agy quota/auth ({err_txt[:70]}) — using built-in GM Rules", {}
+                return None, f"2nd Brain fallback (agy {status}: {err_txt[:70]})", {}
+
+            raw_text = str(res.get("response") or "").strip()
+            parsed = _extract_json_object(raw_text)
+            if not isinstance(parsed, dict):
+                return None, "2nd Brain fallback (agy returned non-JSON)", {}
+
+            usage = res.get("usage") if isinstance(res.get("usage"), dict) else None
+            return self._apply_llm_verdict(
+                parsed,
+                sweepy_advice,
+                state,
+                event_view,
+                source_tag="AGY 2nd Brain",
+                usage=usage,
+            )
+        except Exception as exc:
+            return None, f"2nd Brain fallback (agy error: {type(exc).__name__}: {str(exc)[:70]})", {}
 
     def _review_gemini(
         self,
         sweepy_advice: Advice,
+        ctx: dict[str, Any],
         state: dict[str, Any],
-        mdb: MasterDB,
         event_view: dict[str, Any] | None,
-        turn: int,
-        scen_id: int,
-        pyramid: dict[str, Any],
-        *,
-        hold_red_hint: bool,
-    ) -> tuple[Advice | None, str]:
+    ) -> tuple[Advice | None, str, dict[str, Any]]:
         try:
             client = self._get_client()
             if client is None:
-                return None, ""
+                return None, "", {}
             from google.genai import types
 
-            prompt = self._build_prompt(
-                sweepy_advice,
-                state,
-                mdb,
-                event_view,
-                turn,
-                scen_id,
-                pyramid,
-                hold_red_hint=hold_red_hint,
-            )
+            prompt = json.dumps(ctx, ensure_ascii=False)
             cfg_kwargs: dict[str, Any] = {
                 "system_instruction": SECOND_BRAIN_SYSTEM_PROMPT,
                 "response_mime_type": "application/json",
                 "temperature": 0.1,
                 "max_output_tokens": 180,
             }
-            # Disable thinking on 2.5-flash for sub-second response latency
             try:
                 cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
             except Exception:
@@ -742,54 +1289,21 @@ class SecondBrain:
                 config=types.GenerateContentConfig(**cfg_kwargs),
             )
             raw_text = str(getattr(resp, "text", "") or "").strip()
-            if not raw_text:
-                return None, ""
-            parsed = json.loads(raw_text)
+            parsed = _extract_json_object(raw_text)
             if not isinstance(parsed, dict):
-                return None, ""
+                return None, "", {}
 
-            verdict = str(parsed.get("verdict") or "agree").strip().lower()
-            reason = str(parsed.get("reason") or "").strip()[:110]
-
-            if verdict != "override":
-                sub = sweepy_advice.subline
-                note = f"✓ 2nd Brain: {reason}" if reason else "✓ 2nd Brain agrees"
-                merged_sub = f"{sub}  |  {note}" if sub else note
-                annotated = Advice(
-                    category=sweepy_advice.category,
-                    headline=sweepy_advice.headline,
-                    subline=merged_sub,
-                    extra_lines=list(sweepy_advice.extra_lines),
-                    highlight_facility=sweepy_advice.highlight_facility,
-                    highlight_choice_slot=sweepy_advice.highlight_choice_slot,
-                    raw_op=sweepy_advice.raw_op,
-                    action=dict(sweepy_advice.action),
-                )
-                return annotated, f"2nd Brain AGREE: {reason or 'ok'}"
-
-            action_type = str(parsed.get("action_type") or "").strip().lower()
-            facility = parsed.get("facility")
-            facility_str = str(facility).strip().lower() if isinstance(facility, str) and facility.strip() else None
-            raw_slot = parsed.get("choice_slot")
-            slot_int = int(raw_slot) if isinstance(raw_slot, int) and not isinstance(raw_slot, bool) else None
-
-            overridden = _make_override_advice(
+            return self._apply_llm_verdict(
+                parsed,
                 sweepy_advice,
-                action_type=action_type,
-                facility=facility_str,
-                choice_slot=slot_int,
-                reason=reason or "Strategic override",
-                state=state,
-                event_view=event_view,
+                state,
+                event_view,
                 source_tag="Gemini 2nd Brain",
             )
-            if overridden is not None:
-                return overridden, f"2nd Brain OVERRIDE -> {overridden.headline} ({reason})"
-            return None, ""
         except Exception as exc:
             err_txt = str(exc)
             if "402" in err_txt or "RESOURCE_EXHAUSTED" in err_txt or "credits are depleted" in err_txt.lower():
                 with self._lock:
                     self._llm_exhausted = True
-                return None, "2nd Brain: Gemini credits depleted (402) — using built-in GM Rules"
-            return None, f"2nd Brain fallback (Gemini error: {type(exc).__name__}: {err_txt[:80]})"
+                return None, "2nd Brain: Gemini credits depleted (402) — using built-in GM Rules", {}
+            return None, f"2nd Brain fallback (Gemini error: {type(exc).__name__}: {err_txt[:80]})", {}

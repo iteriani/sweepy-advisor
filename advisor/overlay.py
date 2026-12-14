@@ -794,17 +794,25 @@ class AdvisorOverlay(tk.Tk):
         self.engine.reask_now()
 
     def _cycle_second_brain(self) -> None:
-        order = ("gemini", "rules", "off")
-        cur = str(self.config.data.get("second_brain_mode") or "gemini").lower()
-        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "rules"
+        order = ("agy", "gemini", "rules", "off")
+        cur = str(self.config.data.get("second_brain_mode") or "agy").lower()
+        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "agy"
         self.engine.update_config(second_brain_mode=nxt)
         self._refresh_second_brain_ui()
         self._append_log(f"2nd Brain -> {nxt.upper()}")
         self.engine.reask_now()
 
     def _refresh_second_brain_ui(self) -> None:
-        mode = str(self.config.data.get("second_brain_mode") or "gemini").lower()
-        if mode == "gemini":
+        mode = str(self.config.data.get("second_brain_mode") or "agy").lower()
+        if mode == "agy":
+            self.btn_second_brain.configure(
+                text="2ND BRAIN: AGY",
+                bg="#0b4f6c",
+                fg="#74e3ff",
+                activebackground="#126e94",
+                activeforeground="white",
+            )
+        elif mode == "gemini":
             self.btn_second_brain.configure(
                 text="2ND BRAIN: GEMINI",
                 bg="#4a2c6b",

@@ -811,89 +811,179 @@ class AdvisorTests(unittest.TestCase):
         from advisor.second_brain import SecondBrain, parse_gm_pyramid
 
         mdb = MasterDB()
-        sb = SecondBrain(mode="rules")
+        tmpdir = tempfile.TemporaryDirectory()
+        try:
+            sb = SecondBrain(mode="rules", log_dir=Path(tmpdir.name) / "logs")
 
-        # 1) Senior Year New Year ("New Year's Shrine Visit", T49): Sweepy picks Choice #2 (Stats) -> Override to Choice #3 (SP)
-        state_ny = {
-            "chara_info": {"scenario_id": 5, "turn": 49, "vital": 70, "max_vital": 100},
-            "unchecked_event_array": [{"event_id": 1234, "story_id": 501001102}],
-        }
-        ev_view_ny = {
-            "event_name": "New Year's Shrine Visit",
-            "choices": [
-                {"slot": 1, "stats": "", "energy": "Energy +30"},
-                {"slot": 2, "stats": "Spd +8, Sta +8, Pow +8, Gut +8, Wit +8", "energy": ""},
-                {"slot": 3, "stats": "SP +35", "energy": ""},
-            ],
-        }
-        sweepy_ny = Advice(category="event", headline="PICK CHOICE #2", highlight_choice_slot=2, action={"kind": "event", "choice_slot": 2, "choice_count": 3})
-        out_ny, _ = sb.review(sweepy_ny, {}, state_ny, mdb, event_view=ev_view_ny)
-        self.assertEqual(out_ny.highlight_choice_slot, 3)
-        self.assertIn("PICK CHOICE #3", out_ny.headline)
-
-        # 2) Classic Late Dec (T48): Ready Red Burst, Sweepy says Race -> Override to Activate Darley Arabian (Red)
-        state_t48 = {
-            "chara_info": {"scenario_id": 5, "turn": 48, "vital": 60, "max_vital": 100},
-            "venus_data_set": {
-                "venus_chara_info_array": [{"chara_id": 9040, "venus_level": 2}],
-                "venus_spirit_active_effect_info_array": [],
-                "spirit_info_array": [{"spirit_num": 15, "spirit_id": 9040}],
-            },
-        }
-        pyr48 = parse_gm_pyramid(state_t48)
-        self.assertEqual(pyr48["ready_burst"], "Red")
-        sweepy_race = Advice(category="race", headline="ENTER RACE: Arima Kinen", action={"kind": "race", "mandatory": True})
-        out_48, _ = sb.review(sweepy_race, {}, state_t48, mdb)
-        self.assertEqual(out_48.category, "wisdom")
-        self.assertIn("DARLEY ARABIAN", out_48.headline)
-
-        # 3) Senior Dec Early (T71): Ready Red Burst, Sweepy wants to pop Red 1 turn early -> Override to HOLD Red & train!
-        state_t71 = {
-            "chara_info": {"scenario_id": 5, "turn": 71, "vital": 75, "max_vital": 100},
-            "home_info": {
-                "command_info_array": [
-                    {
-                        "command_id": 101,
-                        "failure_rate": 0,
-                        "params_inc_dec_info_array": [{"target_type": 1, "value": 30}, {"target_type": 30, "value": 10}],
-                    }
-                ]
-            },
-            "venus_data_set": {
-                "venus_chara_info_array": [{"chara_id": 9040, "venus_level": 3}],
-                "venus_spirit_active_effect_info_array": [],
-                "spirit_info_array": [{"spirit_num": 15, "spirit_id": 9040}],
-            },
-        }
-        sweepy_pop = Advice(category="wisdom", headline="ACTIVATE DARLEY ARABIAN (RED)", action={"kind": "wisdom"})
-        out_71, _ = sb.review(sweepy_pop, {}, state_t71, mdb)
-        self.assertEqual(out_71.category, "training")
-        self.assertEqual(out_71.highlight_facility, "speed")
-        self.assertIn("HOLD RED", out_71.subline)
-
-        # 4) Classic Oct Early (T43): Slot 1 open, Sweepy picks Blue Speed, Power offers Red shard -> Override to Power to lock Slot 1 RED!
-        state_t43 = {
-            "chara_info": {"scenario_id": 5, "turn": 43, "vital": 80, "max_vital": 100},
-            "home_info": {
-                "command_info_array": [
-                    {"command_id": 101, "failure_rate": 0, "params_inc_dec_info_array": [{"target_type": 1, "value": 28}]},
-                    {"command_id": 102, "failure_rate": 0, "params_inc_dec_info_array": [{"target_type": 3, "value": 22}]},
-                ]
-            },
-            "venus_data_set": {
-                "venus_chara_info_array": [{"chara_id": 9040, "venus_level": 2}],
-                "venus_spirit_active_effect_info_array": [],
-                "spirit_info_array": [],
-                "venus_chara_command_info_array": [
-                    {"command_id": 101, "spirit_id": 9},   # Blue
-                    {"command_id": 102, "spirit_id": 3},   # Red
+            # 1) Senior Year New Year ("New Year's Shrine Visit", T49): Sweepy picks Choice #2 (Stats) -> Override to Choice #3 (SP)
+            state_ny = {
+                "chara_info": {"scenario_id": 5, "turn": 49, "vital": 70, "max_vital": 100},
+                "unchecked_event_array": [{"event_id": 1234, "story_id": 501001102}],
+            }
+            ev_view_ny = {
+                "event_name": "New Year's Shrine Visit",
+                "choices": [
+                    {"slot": 1, "stats": "", "energy": "Energy +30"},
+                    {"slot": 2, "stats": "Spd +8, Sta +8, Pow +8, Gut +8, Wit +8", "energy": ""},
+                    {"slot": 3, "stats": "SP +35", "energy": ""},
                 ],
-            },
-        }
-        sweepy_spd = Advice(category="training", headline="TRAIN SPEED", highlight_facility="speed", action={"kind": "training", "facility": "speed"})
-        out_43, _ = sb.review(sweepy_spd, {}, state_t43, mdb)
-        self.assertEqual(out_43.highlight_facility, "power")
-        self.assertIn("Lock Slot 1 RED", out_43.subline)
+            }
+            sweepy_ny = Advice(category="event", headline="PICK CHOICE #2", highlight_choice_slot=2, action={"kind": "event", "choice_slot": 2, "choice_count": 3})
+            out_ny, _ = sb.review(sweepy_ny, {}, state_ny, mdb, event_view=ev_view_ny)
+            self.assertEqual(out_ny.highlight_choice_slot, 3)
+            self.assertIn("PICK CHOICE #3", out_ny.headline)
+
+            # 2) Classic Late Dec (T48): Ready Red Burst, Sweepy says Race -> Override to Activate Darley Arabian (Red)
+            state_t48 = {
+                "chara_info": {"scenario_id": 5, "turn": 48, "vital": 60, "max_vital": 100},
+                "venus_data_set": {
+                    "venus_chara_info_array": [{"chara_id": 9040, "venus_level": 2}],
+                    "venus_spirit_active_effect_info_array": [],
+                    "spirit_info_array": [{"spirit_num": 15, "spirit_id": 9040}],
+                },
+            }
+            pyr48 = parse_gm_pyramid(state_t48)
+            self.assertEqual(pyr48["ready_burst"], "Red")
+            sweepy_race = Advice(category="race", headline="ENTER RACE: Arima Kinen", action={"kind": "race", "mandatory": True})
+            out_48, _ = sb.review(sweepy_race, {}, state_t48, mdb)
+            self.assertEqual(out_48.category, "wisdom")
+            self.assertIn("DARLEY ARABIAN", out_48.headline)
+
+            # 3) Senior Dec Early (T71): Ready Red Burst, Sweepy wants to pop Red 1 turn early -> Override to HOLD Red & train!
+            state_t71 = {
+                "chara_info": {"scenario_id": 5, "turn": 71, "vital": 75, "max_vital": 100},
+                "home_info": {
+                    "command_info_array": [
+                        {
+                            "command_id": 101,
+                            "failure_rate": 0,
+                            "params_inc_dec_info_array": [{"target_type": 1, "value": 30}, {"target_type": 30, "value": 10}],
+                        }
+                    ]
+                },
+                "venus_data_set": {
+                    "venus_chara_info_array": [{"chara_id": 9040, "venus_level": 3}],
+                    "venus_spirit_active_effect_info_array": [],
+                    "spirit_info_array": [{"spirit_num": 15, "spirit_id": 9040}],
+                },
+            }
+            sweepy_pop = Advice(category="wisdom", headline="ACTIVATE DARLEY ARABIAN (RED)", action={"kind": "wisdom"})
+            out_71, _ = sb.review(sweepy_pop, {}, state_t71, mdb)
+            self.assertEqual(out_71.category, "training")
+            self.assertEqual(out_71.highlight_facility, "speed")
+            self.assertIn("HOLD RED", out_71.subline)
+
+            # 4) Classic Oct Early (T43): Slot 1 open, Sweepy picks Blue Speed, Power offers Red shard -> Override to Power to lock Slot 1 RED!
+            state_t43 = {
+                "chara_info": {"scenario_id": 5, "turn": 43, "vital": 80, "max_vital": 100},
+                "home_info": {
+                    "command_info_array": [
+                        {"command_id": 101, "failure_rate": 0, "params_inc_dec_info_array": [{"target_type": 1, "value": 28}]},
+                        {"command_id": 102, "failure_rate": 0, "params_inc_dec_info_array": [{"target_type": 3, "value": 22}]},
+                    ]
+                },
+                "venus_data_set": {
+                    "venus_chara_info_array": [{"chara_id": 9040, "venus_level": 2}],
+                    "venus_spirit_active_effect_info_array": [],
+                    "spirit_info_array": [],
+                    "venus_chara_command_info_array": [
+                        {"command_id": 101, "spirit_id": 9},   # Blue
+                        {"command_id": 102, "spirit_id": 3},   # Red
+                    ],
+                },
+            }
+            sweepy_spd = Advice(category="training", headline="TRAIN SPEED", highlight_facility="speed", action={"kind": "training", "facility": "speed"})
+            out_43, _ = sb.review(sweepy_spd, {}, state_t43, mdb)
+            self.assertEqual(out_43.highlight_facility, "power")
+            self.assertIn("Lock Slot 1 RED", out_43.subline)
+            sb.close()
+        finally:
+            tmpdir.cleanup()
+
+    def test_second_brain_agy_stream_and_reflection_log(self) -> None:
+        from advisor.second_brain import SecondBrain
+
+        mdb = MasterDB()
+        tmpdir = tempfile.TemporaryDirectory()
+        try:
+            log_dir = Path(tmpdir.name) / "sb_logs"
+            sb = SecondBrain(mode="agy", model="gemini-4-hydrogen", agy_binary="fake-agy", log_dir=log_dir)
+            self.assertTrue(sb.has_llm_ready())
+            self.assertIn("gemini-4-hydrogen-low", sb.llm_backend_label())
+
+            # Inject a mock _AgyStreamSession to test multi-turn agree + override + JSONL reflection log
+            prompts_seen: list[str] = []
+            canned = [
+                {
+                    "status": "SUCCESS",
+                    "response": json.dumps({
+                        "verdict": "agree",
+                        "action_type": "keep",
+                        "facility": None,
+                        "choice_slot": None,
+                        "reason": "Strong early Speed gain.",
+                    }),
+                    "usage": {"input_tokens": 500, "output_tokens": 40, "cache_read_tokens": 0},
+                },
+                {
+                    "status": "SUCCESS",
+                    "response": "```json\n" + json.dumps({
+                        "verdict": "override",
+                        "action_type": "training",
+                        "facility": "wiz",
+                        "choice_slot": None,
+                        "reason": "Wit recovers energy and stacks Blue shards.",
+                    }) + "\n```",
+                    "usage": {"input_tokens": 600, "output_tokens": 50, "cache_read_tokens": 450},
+                },
+            ]
+
+            class _FakeSession:
+                model = "gemini-4-hydrogen-low"
+
+                def ask(self, first_p: str, follow_p: str, *, cancel_event=None):
+                    prompts_seen.append(first_p if not prompts_seen else follow_p)
+                    return canned.pop(0), ""
+
+                def close(self) -> None:
+                    pass
+
+            sb._agy_session = _FakeSession()  # type: ignore[assignment]
+
+            state_t15 = {
+                "chara_info": {"scenario_id": 5, "turn": 15, "vital": 70, "max_vital": 100, "speed": 420},
+                "home_info": {"command_info_array": []},
+                "venus_data_set": {"venus_chara_info_array": [], "spirit_info_array": []},
+            }
+            sw1 = Advice(category="training", headline="TRAIN SPEED", highlight_facility="speed", action={"kind": "training", "facility": "speed"})
+            out1, note1 = sb.review(sw1, {}, state_t15, mdb)
+            self.assertEqual(out1.headline, "TRAIN SPEED")
+            self.assertIn("Strong early Speed gain.", out1.subline)
+            self.assertIn("AGREE", note1)
+
+            state_t16 = {
+                "chara_info": {"scenario_id": 5, "turn": 16, "vital": 48, "max_vital": 100, "speed": 448},
+                "home_info": {"command_info_array": []},
+                "venus_data_set": {"venus_chara_info_array": [], "spirit_info_array": []},
+            }
+            sw2 = Advice(category="training", headline="TRAIN POWER", highlight_facility="power", action={"kind": "training", "facility": "power"})
+            out2, note2 = sb.review(sw2, {}, state_t16, mdb)
+            self.assertEqual(out2.highlight_facility, "wiz")
+            self.assertIn("TRAIN WIT", out2.headline)
+            self.assertIn("AGY 2nd Brain", out2.subline)
+            self.assertIn("OVERRIDE", note2)
+
+            # Verify JSONL reflection log recorded both turns cleanly
+            log_files = list(log_dir.glob("run_*.jsonl"))
+            self.assertEqual(len(log_files), 1)
+            rows = [json.loads(ln) for ln in log_files[0].read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[0]["second_brain"]["verdict"], "agree")
+            self.assertEqual(rows[1]["second_brain"]["verdict"], "override")
+            self.assertEqual(rows[1]["second_brain"]["usage"]["cache_read_tokens"], 450)
+            sb.close()
+        finally:
+            tmpdir.cleanup()
 
 
 if __name__ == "__main__":

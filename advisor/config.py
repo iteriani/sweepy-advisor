@@ -188,8 +188,8 @@ class AdvisorConfig:
             "autoplay_dry_run": False,
             "autoplay_delay": 0.55,
             "record_screens": True,
-            "second_brain_mode": "gemini",
-            "second_brain_model": "gemini-4-hydrogen",
+            "second_brain_mode": "agy",
+            "second_brain_model": "gemini-4-hydrogen-low",
             "gemini_api_key": (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip(),
             "always_on_top": True,
             "opacity": 0.96,
@@ -229,9 +229,9 @@ class AdvisorConfig:
         merged["auto_ask"] = bool(merged.get("auto_ask", True))
         merged["autoplay_dry_run"] = bool(merged.get("autoplay_dry_run", False))
         merged["record_screens"] = bool(merged.get("record_screens", True))
-        sb_mode = str(merged.get("second_brain_mode") or "gemini").strip().lower()
-        merged["second_brain_mode"] = sb_mode if sb_mode in ("gemini", "rules", "off") else "gemini"
-        merged["second_brain_model"] = str(merged.get("second_brain_model") or "gemini-4-hydrogen").strip() or "gemini-4-hydrogen"
+        sb_mode = str(merged.get("second_brain_mode") or "agy").strip().lower()
+        merged["second_brain_mode"] = sb_mode if sb_mode in ("agy", "gemini", "rules", "off") else "agy"
+        merged["second_brain_model"] = str(merged.get("second_brain_model") or "gemini-4-hydrogen-low").strip() or "gemini-4-hydrogen-low"
         env_gkey = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
         merged["gemini_api_key"] = str(merged.get("gemini_api_key") or env_gkey).strip()
         try:

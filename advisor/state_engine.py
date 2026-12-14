@@ -184,9 +184,9 @@ class AdvisorEngine:
         self.outcomes = OutcomeTracker(mdb, path=outcomes_path)
         self.parent_catalog = ParentCatalog()
         self.second_brain = SecondBrain(
-            mode=str(config.data.get("second_brain_mode") or "gemini"),
+            mode=str(config.data.get("second_brain_mode") or "agy"),
             api_key=str(config.data.get("gemini_api_key") or ""),
-            model=str(config.data.get("second_brain_model") or "gemini-2.5-flash"),
+            model=str(config.data.get("second_brain_model") or "gemini-4-hydrogen-low"),
         )
 
         self._lock = threading.RLock()
@@ -334,6 +334,7 @@ class AdvisorEngine:
                 self._active_cancel.set()
 
         def _worker() -> None:
+            self.second_brain.reset_session()
             if brain is not None and vid_hash and scen in SUPPORTED_SCENARIOS:
                 try:
                     brain.close_career(vid_hash, scenario_id=scen)
@@ -371,6 +372,7 @@ class AdvisorEngine:
             self._brain = None
         if brain is not None:
             brain.close()
+        self.second_brain.close()
 
     # ------------------------------------------------------------------
     # Live packet ingestion (called from Frida thread)
@@ -694,6 +696,7 @@ class AdvisorEngine:
             pass
 
     def _reset_career_locked(self) -> None:
+        self.second_brain.reset_session()
         self._state.clear()
         self._pending_drained_stories.clear()
         self._pending_settled_races.clear()
@@ -1177,7 +1180,7 @@ class AdvisorEngine:
                     advice=Advice(
                         category="searching",
                         headline=f"SWEEPY: {adv.headline}",
-                        subline="Consulting Gemini 2nd Brain...",
+                        subline=f"Consulting {self.second_brain.llm_backend_label()} 2nd Brain...",
                     ),
                 )
 
