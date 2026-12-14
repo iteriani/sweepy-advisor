@@ -510,6 +510,15 @@ def parse_gm_pyramid(state: dict[str, Any]) -> dict[str, Any]:
                         "double": bool(row.get("is_boost") or row.get("boost_flag") or int(row.get("spirit_num") or 1) >= 2),
                     }
 
+    remaining = max(0, 8 - len(bottom_slots))
+    majority_red_locked = False
+    if slot1 == "Red" and slot5 and slot5 != "Red":
+        majority_red_locked = counts["Red"] > counts[slot5] + remaining
+    elif slot5 == "Red" and slot1 and slot1 != "Red":
+        majority_red_locked = counts["Red"] > counts[slot1] + remaining
+    elif slot1 == "Red" and not slot5:
+        majority_red_locked = counts["Red"] >= 5
+
     return {
         "levels": levels,
         "active_goddess": active_goddess,
@@ -520,7 +529,7 @@ def parse_gm_pyramid(state: dict[str, Any]) -> dict[str, Any]:
         "slot5": slot5,
         "projected_burst": projected,
         "ready_burst": ready_burst,
-        "red_locked": bool(slot1 == "Red" and slot5 == "Red") or ready_burst == "Red",
+        "red_locked": bool(slot1 == "Red" and slot5 == "Red") or majority_red_locked or ready_burst == "Red",
         "command_shards": command_shards,
     }
 
@@ -1989,13 +1998,28 @@ class SecondBrain:
                 slot1 = pyramid.get("slot1")
                 slot5 = pyramid.get("slot5")
                 counts = pyramid.get("counts") or {"Red": 0, "Blue": 0, "Yellow": 0}
-                # Need Red urgently if: next slot is color-setting (1 or 5), OR Red is one of the two
-                # candidate colors and is strictly behind (willing to take 50/50 if stats are huge!).
-                need_red = (
-                    next_slot in (1, 5)
-                    or (slot1 == "Red" and slot5 and slot5 != "Red" and counts["Red"] <= counts[slot5])
-                    or (slot5 == "Red" and slot1 and slot1 != "Red" and counts["Red"] <= counts[slot1])
-                )
+                picked_shard = (picked_row.get("shard") or {}) if picked_row else {}
+                picked_col = picked_shard.get("color")
+                picked_gain = 2 if picked_shard.get("double") else 1
+
+                # Need Red urgently if:
+                # - Slot 1 is open (setting first candidate), OR
+                # - Slot 5 is open AND either Slot 1 is NOT Red (we need Slot 5 to make Red a candidate!)
+                #   or Red does NOT already hold a commanding +2 board majority after Sweepy's pick, OR
+                # - Red is one of the two candidates and is tied/behind the rival color.
+                if next_slot == 1:
+                    need_red = True
+                elif next_slot == 5:
+                    if slot1 != "Red":
+                        need_red = True
+                    else:
+                        new_rival = counts.get(picked_col, 0) + picked_gain if picked_col in counts else 0
+                        need_red = counts["Red"] <= new_rival + 1
+                else:
+                    need_red = (
+                        (slot1 == "Red" and slot5 and slot5 != "Red" and counts["Red"] <= counts[slot5])
+                        or (slot5 == "Red" and slot1 and slot1 != "Red" and counts["Red"] <= counts[slot1])
+                    )
                 if need_red:
                     red_candidates = [
                         f for f in facs

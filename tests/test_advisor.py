@@ -948,6 +948,34 @@ class AdvisorTests(unittest.TestCase):
             sweepy_pow47 = Advice(category="training", headline="TRAIN POWER", highlight_facility="power", action={"kind": "training", "facility": "power"})
             out_47, _ = sb.review(sweepy_pow47, {}, state_t47_dead, mdb)
             self.assertEqual(out_47.highlight_facility, "power")
+
+            # 8) Rule 4 must NOT force Slot 5 Red when Slot 1 is Red and board already has commanding Red majority (e.g., 4 Red -> 4-1 lead)!
+            state_t45_maj = {
+                "chara_info": {"scenario_id": 5, "turn": 45, "vital": 75, "max_vital": 100},
+                "home_info": {
+                    "command_info_array": [
+                        {"command_id": 101, "failure_rate": 0, "params_inc_dec_info_array": [{"target_type": 1, "value": 36}]},
+                        {"command_id": 103, "failure_rate": 0, "params_inc_dec_info_array": [{"target_type": 4, "value": 20}]},
+                    ]
+                },
+                "venus_data_set": {
+                    "venus_chara_info_array": [{"chara_id": 9040, "venus_level": 2}],
+                    "venus_spirit_active_effect_info_array": [],
+                    "spirit_info_array": [
+                        {"spirit_num": 1, "spirit_id": 1},
+                        {"spirit_num": 2, "spirit_id": 2},
+                        {"spirit_num": 3, "spirit_id": 3},
+                        {"spirit_num": 4, "spirit_id": 4},
+                    ],
+                    "venus_chara_command_info_array": [
+                        {"command_id": 101, "spirit_id": 9},  # Blue single -> Red still leads 4-1!
+                        {"command_id": 103, "spirit_id": 3},  # Red
+                    ],
+                },
+            }
+            sweepy_spd45 = Advice(category="training", headline="TRAIN SPEED", highlight_facility="speed", action={"kind": "training", "facility": "speed"})
+            out_45, _ = sb.review(sweepy_spd45, {}, state_t45_maj, mdb)
+            self.assertEqual(out_45.highlight_facility, "speed")
             sb.close()
         finally:
             tmpdir.cleanup()
