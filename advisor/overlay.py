@@ -12,6 +12,7 @@ from advisor.config import (
     normalize_parent_config,
 )
 from advisor.formatter import Advice
+from advisor.recorder import ScreenRecorder
 from advisor.state_engine import AdvisorEngine
 from advisor.win_input import Rect
 
@@ -46,11 +47,13 @@ class AdvisorOverlay(tk.Tk):
         config: AdvisorConfig,
         engine: AdvisorEngine,
         autoplayer: AutoPlayer | None = None,
+        recorder: ScreenRecorder | None = None,
     ) -> None:
         super().__init__()
         self.config = config
         self.engine = engine
         self.autoplayer = autoplayer
+        self.recorder = recorder
         self.ui_queue: queue.Queue[dict[str, Any]] = queue.Queue()
 
         self.overrideredirect(True)
@@ -576,7 +579,7 @@ class AdvisorOverlay(tk.Tk):
         self.dryrun_var = tk.BooleanVar(value=bool(self.config.data.get("autoplay_dry_run", False)))
         tk.Checkbutton(
             auto_bar,
-            text="Dry-Run (log only)",
+            text="Dry-Run",
             variable=self.dryrun_var,
             command=self._toggle_dry_run,
             bg="#0b0d10",
@@ -585,7 +588,21 @@ class AdvisorOverlay(tk.Tk):
             activebackground="#0b0d10",
             activeforeground="white",
             font=("Consolas", 8),
-        ).pack(side="left", padx=(0, 8))
+        ).pack(side="left", padx=(0, 6))
+
+        self.rec_var = tk.BooleanVar(value=bool(self.config.data.get("record_screens", True)))
+        tk.Checkbutton(
+            auto_bar,
+            text="Record Screens",
+            variable=self.rec_var,
+            command=self._toggle_record,
+            bg="#0b0d10",
+            fg="#55efc4",
+            selectcolor="#161b22",
+            activebackground="#0b0d10",
+            activeforeground="white",
+            font=("Consolas", 8),
+        ).pack(side="left", padx=(0, 6))
 
         tk.Button(
             auto_bar,
@@ -717,6 +734,13 @@ class AdvisorOverlay(tk.Tk):
         if self.autoplayer is None:
             return
         self.autoplayer.set_dry_run(self.dryrun_var.get())
+
+    def _toggle_record(self) -> None:
+        if self.recorder is None:
+            return
+        self.recorder.set_enabled(self.rec_var.get())
+        st = "ON" if self.recorder.enabled else "OFF"
+        self._append_log(f"[Recorder] Screen capture {st} ({self.recorder.session_dir.name})")
 
     def _preview_targets(self) -> None:
         if self.autoplayer is None:
@@ -973,6 +997,8 @@ class AdvisorOverlay(tk.Tk):
             self.engine.reask_now()
 
     def _on_close(self) -> None:
+        if self.recorder is not None:
+            self.recorder.stop()
         if self.autoplayer is not None:
             self.autoplayer.stop()
         self.engine.close()

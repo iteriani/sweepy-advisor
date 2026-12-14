@@ -1804,5 +1804,12 @@
     "0": {
       "1": {}
     }
+  },
+  "When Piety and Kindness Intersect": {
+    "0": {
+      "1": {
+        "skill_point": 30
+      }
+    }
   }
 }

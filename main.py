@@ -15,6 +15,7 @@ from advisor.formatter import Advice
 from advisor.frida_hook import FridaInterceptor
 from advisor.mdb import MasterDB
 from advisor.parent_catalog import ParentCatalog
+from advisor.recorder import ScreenRecorder
 from advisor.state_engine import AdvisorEngine
 
 
@@ -109,23 +110,35 @@ def _run_overlay_mode(config: AdvisorConfig, mdb: MasterDB, *, start_autoplay: b
 
     overlay_ref: list[AdvisorOverlay] = []
     autoplayer_ref: list[AutoPlayer] = []
+    recorder_ref: list[ScreenRecorder] = []
 
     def _dispatch(ev: dict[str, Any]) -> None:
+        if recorder_ref:
+            recorder_ref[0].on_engine_event(ev)
         if autoplayer_ref:
             autoplayer_ref[0].on_engine_event(ev)
         if overlay_ref:
             overlay_ref[0].push_event(ev)
 
+    get_ov_rect = lambda: overlay_ref[0].get_screen_rect() if overlay_ref else None
+
+    recorder = ScreenRecorder(
+        config,
+        on_log=lambda msg: _dispatch({"type": "log", "message": msg}),
+        get_overlay_rect=get_ov_rect,
+    )
+    recorder_ref.append(recorder)
+
     autoplayer = AutoPlayer(
         config,
         on_log=lambda msg: _dispatch({"type": "log", "message": msg}),
         on_state_change=lambda _en, _reason: _dispatch({"type": "autoplay_state"}),
-        get_overlay_rect=lambda: overlay_ref[0].get_screen_rect() if overlay_ref else None,
+        get_overlay_rect=get_ov_rect,
     )
     autoplayer_ref.append(autoplayer)
 
     engine = AdvisorEngine(config, mdb, _dispatch)
-    overlay = AdvisorOverlay(config, engine, autoplayer=autoplayer)
+    overlay = AdvisorOverlay(config, engine, autoplayer=autoplayer, recorder=recorder)
     overlay_ref.append(overlay)
 
     if start_autoplay:
@@ -142,6 +155,7 @@ def _run_overlay_mode(config: AdvisorConfig, mdb: MasterDB, *, start_autoplay: b
     try:
         overlay.mainloop()
     finally:
+        recorder.stop()
         autoplayer.stop()
         hook.stop()
         engine.close()
