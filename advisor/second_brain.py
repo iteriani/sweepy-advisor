@@ -104,7 +104,7 @@ class _AgyStreamSession:
         binary: str,
         model: str,
         *,
-        max_turns: int = 88,
+        max_turns: int = 24,
         timeout_sec: float = 28.0,
     ) -> None:
         self.binary = binary
@@ -319,7 +319,7 @@ and the user's explicit priorities below.
 EXPERT STRATEGY & USER PRIORITIES (HIGHEST PRIORITY FIRST):
 1. KEY EVENT RULES & ACCURATE PAYOFFS:
    - SENIOR YEAR NEW YEAR ("New Year's Shrine Visit", Turn 49): ALWAYS pick Choice #3 (SP +35) over All Stats (+8 each) or Energy (+30).
-   - EXTRA TRAINING (post-training -5 Energy vs +5 Energy event): Choice #1 ONLY gives +5 to 1 trained stat for -5 Energy (NOT +25 stats!). ALWAYS pick Choice #2 (+5 Energy).
+   - EXTRA TRAINING (post-training -5 Energy vs +5 Energy event): Choice #1 ONLY gives +5 to 1 trained stat for -5 Energy (NOT +25 stats!). Pick Choice #2 (+5 Energy) whenever energy is NOT already nearly full (`vital <= max_vital - 5`); only take Choice #1 if energy is already capped (~96-100%+).
    - CLASSIC YEAR NEW YEAR ("New Year's Resolutions", Turn 25): Choice #1 ONLY gives +25 to 1 single stat (NOT +50!). Choice #2 = Energy +20, Choice #3 = SP +20. Prefer Energy +20 if low energy, or SP +20 if energy is high (e.g., after T24 Red Burst).
    - ANCESTORS POST-TRAINING ("A Change of Pace with the Goddesses"): Choice #1 = +1 RED Fragment (Darley), Choice #2 = +1 BLUE Fragment (Godolphin), Choice #3 = +1 YELLOW Fragment (Byerley). Pick by fragment/Wisdom strategy (e.g. Red in Oct-Dec / Finale prep, Blue early Y1), NOT by minor +4 stat noise!
    - On small events (+10 Energy vs +10 minor stats), value Energy strongly whenever below ~75 energy.
@@ -348,8 +348,8 @@ EXPERT STRATEGY & USER PRIORITIES (HIGHEST PRIORITY FIRST):
      * Outside Red-anchor prep (T43-47, T67-71, T73-77), if `lagging_colors` is non-empty (e.g. `Red=3, Blue=1, Yellow=1` -> lagging `["Blue", "Yellow"]`), actively use **`A Change of Pace with the Goddesses`** and Slot 1 / Slot 5 choices to **STEER TOWARD `lagging_colors` (Blue/Yellow)** — flipping a pyramid away from an already-high Red (Lv2+ in Y1, Lv3+ in Y2) toward a lagging Blue/Yellow is GOOD, NOT a "messy split"!
      * Even for Red bursts: you only need Red Lv1 in Y1, Red Lv2 by T48, Red Lv3 by T72 (and optional Red Lv4 before Finals for Wisdom of the Sun). Never reach `Red 4 / Blue 1 / Yellow 1` while ignoring Blue/Yellow milestones!
    - Level 4 Gold Skills (awarded BEFORE Finals — T78 Red does NOT count toward Lv4): Red Lv4 = Wisdom of the Sun (mid-leg, strong), Yellow Lv4 = Wisdom of the Land (final-leg, strong), Blue Lv4 = Wisdom of the Ocean (early accel, usually weaker; 3/3/5 maxes raw SP while 4/3/4 or 3/4/4 secure better gold).
-   - BLUE BURST: Every card on that facility gives a hint + bond + 20 SP (25 SP on Wit) AND GUARANTEES Ancestors post-training event if Ancestors is present! Huge value on 3-4+ stacked cards or with Ancestors.
-   - YELLOW BURST: Weakest burst (forces all cards to rainbow). Best popped on a sub-training with 0-1 matching cards to catch up lagging stats, NOT on an already-rainbowing facility. Don't stall Yellow and block your next Wisdom chain!
+   - BLUE BURST: Every card on that facility gives a hint + bond + 20 SP (25 SP on Wit) AND GUARANTEES Ancestors post-training event if Ancestors is present! Huge value on 3-4+ stacked cards or with Ancestors. NEVER pop Blue on a race turn (Blue ONLY buffs training!).
+   - YELLOW BURST: Weakest burst (forces all cards to rainbow). Best popped on a sub-training with 0-1 matching cards to catch up lagging stats, NOT on an already-rainbowing facility. Don't stall Yellow and block your next Wisdom chain! NEVER pop Yellow on a race turn (Yellow ONLY buffs training!).
 4. ENERGY, FAILURE RISK, RESTING & ANCESTORS DATES:
    - FIRST TWO TURNS (T1-T2):
      * Turn 1: Taking a 2+ partner training stack is fine (great for early bonds), as long as Turn 2 follows up with Recreation/Outing or a Wit click!
@@ -359,7 +359,8 @@ EXPERT STRATEGY & USER PRIORITIES (HIGHEST PRIORITY FIRST):
      * 13-20% fail: take only for a huge/high-value rainbow or critical Ancestors/double-shard click; otherwise prefer Wit/Outing/Rest.
      * >20-25% fail: generally Rest / Outing / Wit unless it's an insane jackpot.
    - Before Ancestors dates unlock: rest below ~45% energy (if no good <=10% training), or 1 turn early around <=60% if Rest shows a double fragment (`double: true`).
-   - Once Ancestors dates unlock: prefer Ancestors dates ("outing") + Wit clicks over Rest (only 1-2 Rests per run).
+   - Once Ancestors dates unlock: prefer Ancestors dates ("outing") + Wit clicks over Rest (only 1-2 Rests per run). Note that Ancestors Date #4 (+45 stats + 45 energy) and Date #5 Finale Date (+45 stats, +36 SP, Divine Speed +3, +52 energy, Pure Passion) are worth taking even at 70-80% energy on mediocre training turns!
+   - VOLUNTARY G1 RACES & FANS (`fans`): Check `fans` — Unique Skill level-ups need 60k (T54 Valentine), 70k (T58 Fan Fest), and 120k (T68 Christmas) fans. G1 voluntary races (e.g., Hopeful Stakes, NHK Mile Cup, Japan Cup) give strong fans + ~60-75 SP and are especially good on mediocre training turns or when holding a full 8/8 Red burst before an anchor!
    - PRE-SUMMER ENERGY PREP (`turns_until_summer in (1, 2)`, i.e. T35-T36 before First Summer T37-40 & T59-T60 before Second Summer T61-64):
      * Cannot use Ancestors dates during Summer, and resting in Summer wastes Lv5 facility turns!
      * Aim to enter Summer (T37 / T61) at >=75-80+ energy (unless a ready Red Burst will refill +50 energy on Summer T1).
@@ -376,7 +377,7 @@ EXPERT STRATEGY & USER PRIORITIES (HIGHEST PRIORITY FIRST):
 6. LEGAL ACTION CONSTRAINTS:
    - Respect `screen` and `available_actions` in the turn state!
    - If `screen == "event"`, you MUST pick `action_type="event"` and a valid `choice_slot` (1..N).
-   - If `mandatory_race_turn == true`, you MUST pick either `"race"` OR `"wisdom"` (only to pop a ready Red burst BEFORE the race!).
+   - If `mandatory_race_turn == true`, you MUST pick either `"race"` OR `"wisdom"` (ONLY when `gm_pyramid.ready_burst == "Red"` — NEVER pop Blue or Yellow on a race turn!).
    - Only pick `"wisdom"` when `gm_pyramid.ready_burst` is non-null.
    - NEVER recommend buying skills (user handles skills manually).
 
@@ -1534,13 +1535,13 @@ class SecondBrain:
             f"- YOUR independent pick: {ind_label} (confidence={ind_conf}) — \"{ind_reason}\"\n"
             f"- SWEEPY's independent pick (RL neural search): {sw_label} — \"{sweepy_advice.subline or sweepy_advice.headline}\""
             f"{hold_note}\n\n"
-            "Compare BOTH moves critically:\n"
-            "- Choose \"sweepy\" if Sweepy's statistical/EV value line is stronger or the difference is minor "
-            "(including when Sweepy recovers energy via Outing/Rest right before Summer on T35-36 or T59-60!).\n"
-            "- Choose \"second_brain\" if your pick fixes a real Grand Masters strategic error (Red burst anchor timing, "
-            "balancing lagging Goddess colors toward 1/1/1->2/2/2->3/3/3 instead of over-stacking an already-high color, "
-            "Senior NY SP, Extra Training +5 energy, Ancestors rainbow/passion, "
-            "pre-Summer energy prep on T35-36/T59-60, taking a strong <=10-12% fail training outside pre-Summer, or energy/event trap).\n"
+            "Compare BOTH moves critically — remember Sweepy's RL value search is strong on raw EV, so yield to \"sweepy\" "
+            "on close training-vs-training coinflips, G1 voluntary races for fans/SP, or late Ancestors Date #4/#5 outings!\n"
+            "- Choose \"sweepy\" if Sweepy's EV pick is reasonable/close, recovers energy pre-Summer (T35-36/T59-60), "
+            "or enters a high-value G1 race for fans/SP.\n"
+            "- Choose \"second_brain\" ONLY if your pick fixes a clear, concrete Grand Masters mistake (Red anchor timing, "
+            "balancing lagging Goddess colors toward 1/1/1->2/2/2->3/3/3, Senior NY SP, Extra Training +5 energy when not capped, "
+            "guaranteed Blue-Burst Ancestors proc, skipping a bad filler G3 race for a strong rainbow, or dodging a clearly bad fail/event trap).\n"
             'Reply ONLY with JSON: {"winner": "sweepy" or "second_brain", "reason": "Short 1-sentence justification (max 95 chars)"}'
         )
 
@@ -1662,12 +1663,14 @@ class SecondBrain:
         ind_err = str(independent_pick.get("error") or "") if isinstance(independent_pick, dict) else ""
         src_tag = "AGY" if mode == "agy" else "Gemini"
 
-        # Guard illegal mismatches (mandatory race vs training, or event screen vs non-event)
+        # Guard illegal mismatches (mandatory race vs training, Blue/Yellow wisdom on race turn, or event vs non-event)
         if isinstance(ind_act, dict):
             sw_is_mand_race = sweepy_advice.category == "race" and bool((sweepy_advice.action or {}).get("mandatory"))
-            if sw_is_mand_race and ind_act.get("kind") != "wisdom":
-                ind_act = dict(sweepy_advice.action)
-                independent_pick = dict(independent_pick or {}, action=ind_act, label="RACE")
+            if sw_is_mand_race:
+                # Only Red Burst helps a race turn; NEVER pop Blue or Yellow on a mandatory race!
+                if not (ind_act.get("kind") == "wisdom" and pyramid.get("ready_burst") == "Red"):
+                    ind_act = dict(sweepy_advice.action)
+                    independent_pick = dict(independent_pick or {}, action=ind_act, label="RACE")
             elif sweepy_advice.category == "event" and ind_act.get("kind") != "event":
                 ind_act = None
 
@@ -1937,24 +1940,29 @@ class SecondBrain:
             ev_low = ev_name.lower()
 
             if ev_low == "extra training":
-                energy_slot = 2
-                for c in (event_view or {}).get("choices") or []:
-                    if "Energy +5" in str(c.get("energy") or ""):
-                        energy_slot = int(c["slot"])
-                        break
-                if sweepy_advice.highlight_choice_slot != energy_slot:
-                    overridden = _make_override_advice(
-                        sweepy_advice,
-                        action_type="event",
-                        facility=None,
-                        choice_slot=energy_slot,
-                        reason="Extra Training -> Always take +5 Energy (Choice #1 is only +5 to 1 stat, not +25)",
-                        state=state,
-                        event_view=event_view,
-                        source_tag="2nd Brain",
-                    )
-                    if overridden is not None:
-                        return overridden, f"2nd Brain OVERRIDE: Extra Training -> Choice #{energy_slot} (+5 Energy)", False
+                chara = state.get("chara_info") if isinstance(state.get("chara_info"), dict) else {}
+                vital = int(chara.get("vital") or 0)
+                max_vital = int(chara.get("max_vital") or 100)
+                # Only force +5 Energy when energy isn't already nearly full (avoid overcapping at 96-100%!)
+                if vital <= max_vital - 5:
+                    energy_slot = 2
+                    for c in (event_view or {}).get("choices") or []:
+                        if "Energy +5" in str(c.get("energy") or ""):
+                            energy_slot = int(c["slot"])
+                            break
+                    if sweepy_advice.highlight_choice_slot != energy_slot:
+                        overridden = _make_override_advice(
+                            sweepy_advice,
+                            action_type="event",
+                            facility=None,
+                            choice_slot=energy_slot,
+                            reason="Extra Training -> Always take +5 Energy (Choice #1 is only +5 to 1 stat, not +25)",
+                            state=state,
+                            event_view=event_view,
+                            source_tag="2nd Brain",
+                        )
+                        if overridden is not None:
+                            return overridden, f"2nd Brain OVERRIDE: Extra Training -> Choice #{energy_slot} (+5 Energy)", False
 
             is_senior_ny = (
                 "shrine visit" in ev_low
@@ -2166,6 +2174,7 @@ class SecondBrain:
             "energy": f"{chara.get('vital', 0)}/{chara.get('max_vital', 100)}",
             "mood": int(chara.get("motivation") or 3),
             "sp": int(chara.get("skill_point") or 0),
+            "fans": int(chara.get("fans") or 0),
             "ancestors_passion_active": passion_active,
             "stats": {
                 "spd": f"{chara.get('speed', 0)}/{chara.get('max_speed', 1500)}",
@@ -2255,7 +2264,7 @@ class SecondBrain:
         elif mandatory_race_turn:
             screen = "mandatory_race"
             available_actions = ["race"]
-            if pyramid and pyramid.get("ready_burst") and not pyramid.get("active_goddess"):
+            if pyramid and pyramid.get("ready_burst") == "Red" and not pyramid.get("active_goddess"):
                 available_actions.append("wisdom")
         else:
             screen = "home"
@@ -2277,6 +2286,7 @@ class SecondBrain:
             "energy": f"{chara.get('vital', 0)}/{chara.get('max_vital', 100)}",
             "mood": int(chara.get("motivation") or 3),
             "sp": int(chara.get("skill_point") or 0),
+            "fans": int(chara.get("fans") or 0),
             "ancestors_passion_active": passion_active,
             "ancestors_facility": anc_fac,
             "stats": {
