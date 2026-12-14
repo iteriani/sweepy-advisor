@@ -913,6 +913,11 @@ class AdvisorTests(unittest.TestCase):
             out_et, _ = sb.review(sweepy_et, {}, state_et, mdb, event_view=ev_view_et)
             self.assertEqual(out_et.highlight_choice_slot, 2)
             self.assertIn("PICK CHOICE #2", out_et.headline)
+
+            # 6) OutcomeTracker must never union mutually exclusive random stats into fake all-stat rewards
+            from advisor.outcomes import OutcomeTracker
+            merged_rng = OutcomeTracker.merge_diffs({"speed": 7}, {"wiz": 7})
+            self.assertEqual(OutcomeTracker.format_stats(merged_rng), "1 Random Stat +7")
             sb.close()
         finally:
             tmpdir.cleanup()

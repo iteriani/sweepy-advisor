@@ -19,8 +19,9 @@ IGNORE_KEYS = frozenset({
     "succession_trained_chara_id_2",
 })
 
-# High-frequency generic events whose empirical diffs get poisoned when Dumper's
-# outcomes.json unions stats across different trainings, races, or trainees.
+# High-frequency generic / multi-trainee / random-stat events whose empirical diffs
+# get poisoned when Dumper's outcomes.json unions stats across different trainings,
+# races, RNG rolls, or trainees.
 _CURATED_EVENT_CARDS: dict[str, dict[int, dict[str, str]]] = {
     "Extra Training": {
         0: {"energy": "Energy -5", "stats": "+5 to trained stat (1 stat only)", "hints": "", "conditions": ""},
@@ -41,15 +42,46 @@ _CURATED_EVENT_CARDS: dict[str, dict[int, dict[str, str]]] = {
         1: {"energy": "", "stats": "+1 BLUE Fragment (Godolphin), minor stat/SP", "hints": "", "conditions": "+[Pure Passion]"},
         2: {"energy": "", "stats": "+1 YELLOW Fragment (Byerley), minor stat/SP", "hints": "", "conditions": "+[Pure Passion]"},
     },
+    "Dance Lesson": {
+        0: {"energy": "", "stats": "+10 to 1 trainee stat (option A)", "hints": "", "conditions": ""},
+        1: {"energy": "", "stats": "+10 to 1 trainee stat (option B)", "hints": "", "conditions": ""},
+    },
+    "At Summer Camp (Year 2)": {
+        0: {"energy": "", "stats": "+10 to 1 trainee stat (option A)", "hints": "", "conditions": ""},
+        1: {"energy": "", "stats": "+10 to 1 trainee stat (option B)", "hints": "", "conditions": ""},
+    },
+    "Victory!": {
+        0: {"energy": "Energy -15", "stats": "Race rewards (1 random stat + SP)", "hints": "", "conditions": ""},
+        1: {"energy": "Energy -5 or -20 (RNG)", "stats": "Race rewards (1 random stat + SP)", "hints": "", "conditions": ""},
+    },
+    "Solid Showing": {
+        0: {"energy": "Energy -15", "stats": "Race rewards (1 random stat + SP)", "hints": "", "conditions": ""},
+        1: {"energy": "Energy -5 or -20 (RNG)", "stats": "Race rewards (1 random stat + SP)", "hints": "", "conditions": ""},
+    },
+    "Defeat": {
+        0: {"energy": "Energy -25", "stats": "Race rewards (small stat + SP)", "hints": "", "conditions": ""},
+        1: {"energy": "Energy -15 or -35 (RNG)", "stats": "Race rewards (small stat + SP)", "hints": "", "conditions": ""},
+    },
+    "Get Well Soon!": {
+        0: {"energy": "", "stats": "-5 failed stat, Mood -1 (safe)", "hints": "", "conditions": ""},
+        1: {"energy": "", "stats": "-10 failed stat + Practice Poor OR heal (RNG)", "hints": "", "conditions": ""},
+    },
+    "Don't Overdo It!": {
+        0: {"energy": "Energy +10", "stats": "-10 failed stat, Mood -1 (safe)", "hints": "", "conditions": ""},
+        1: {"energy": "", "stats": "-20 failed stat, Mood -2 + Practice Poor OR heal (RNG)", "hints": "", "conditions": ""},
+    },
+    "Mystery Fortune Ritual!": {
+        0: {"energy": "", "stats": "1 random stat +4~+7 (NOT all stats)", "hints": "", "conditions": ""},
+        1: {"energy": "Energy +5", "stats": "", "hints": "", "conditions": ""},
+    },
+    "Fortune Favors the Friends!": {
+        0: {"energy": "", "stats": "1 random stat +5~+8 (NOT all stats)", "hints": "", "conditions": ""},
+        1: {"energy": "Energy +10", "stats": "", "hints": "", "conditions": ""},
+    },
 }
 
-_SKIP_MERGE_EVENTS = frozenset({
-    "Extra Training",
-    "New Year's Resolutions",
-    "New Year's Shrine Visit",
-    "A Change of Pace with the Goddesses",
-    "Victory!",
-})
+_SKIP_MERGE_EVENTS = frozenset(_CURATED_EVENT_CARDS.keys())
+_FIVE_STATS = frozenset({"speed", "stamina", "power", "guts", "wiz"})
 
 
 class OutcomeTracker:
@@ -123,6 +155,26 @@ class OutcomeTracker:
 
     @staticmethod
     def merge_diffs(existing: dict[str, Any], new_diff: dict[str, Any]) -> dict[str, Any]:
+        """
+        Merge a newly observed event diff without union-poisoning mutually exclusive
+        single-stat RNG outcomes into fake all-stat rewards.
+        """
+        if not existing:
+            return dict(new_diff)
+        old_stats = {k for k in _FIVE_STATS if isinstance(existing.get(k), int) and existing[k] != 0}
+        new_stats = {k for k in _FIVE_STATS if isinstance(new_diff.get(k), int) and new_diff[k] != 0}
+        if (old_stats and new_stats and old_stats != new_stats) or existing.get("_random_stat"):
+            # Two observations of the same choice hit DIFFERENT stat keys -> random stat reward!
+            vals = [abs(int(existing[k])) for k in old_stats] + [abs(int(new_diff[k])) for k in new_stats]
+            if isinstance(existing.get("_random_stat"), int):
+                vals.append(abs(int(existing["_random_stat"])))
+            merged = {k: v for k, v in existing.items() if k not in _FIVE_STATS}
+            for k, v in new_diff.items():
+                if k not in _FIVE_STATS:
+                    merged[k] = v
+            merged["_random_stat"] = max(vals) if vals else 5
+            return merged
+
         merged = dict(existing)
         for k, new_val in new_diff.items():
             if k in ("gained_conditions", "lost_conditions"):
@@ -134,9 +186,7 @@ class OutcomeTracker:
                         hints[sid] = lvl
                 merged[k] = hints
             elif isinstance(new_val, int):
-                existing_val = merged.get(k, 0)
-                if not isinstance(existing_val, int) or abs(new_val) > abs(existing_val):
-                    merged[k] = new_val
+                merged[k] = new_val
         return merged
 
     def on_choice_request(self, raw_choice: int) -> None:
@@ -262,6 +312,9 @@ class OutcomeTracker:
             ("skill_point", "SP"),
         )
         parts: list[str] = []
+        if isinstance(diff.get("_random_stat"), int) and diff["_random_stat"] != 0:
+            v = diff["_random_stat"]
+            parts.append(f"1 Random Stat {'+' if v > 0 else ''}{v}")
         for k, label in mapping:
             if k in diff:
                 v = diff[k]
