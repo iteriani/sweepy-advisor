@@ -870,12 +870,16 @@ def _make_override_advice(
         )
 
     if action_type == "outing":
+        anc_pos, _ = _detect_ancestors_state(state)
+        chara = state.get("chara_info") if isinstance(state.get("chara_info"), dict) else {}
+        turn = int(chara.get("turn") or 0)
+        is_pal = bool((original.action or {}).get("is_pal_outing")) or (anc_pos is not None and turn >= 13)
         return Advice(
             category="outing",
-            headline="⚡ RECREATION / OUTING",
+            headline="⚡ PAL / GROUP OUTING" if is_pal else "⚡ RECREATION / OUTING",
             subline=f"[{source_tag}] {reason}  |  {sweepy_ref}",
             raw_op="second_brain:outing",
-            action={"kind": "outing", "command_id": 301},
+            action={"kind": "outing", "command_id": 390 if is_pal else 301, "is_pal_outing": is_pal},
         )
 
     if action_type == "infirmary":
@@ -1847,12 +1851,12 @@ class SecondBrain:
                 )
                 return agreed_adv, f"{src_tag} BLIND CONSENSUS: {ind_reason or 'ok'}"
 
-            # B) Blind Conflict! Notify overlay immediately, then run Stage-2 conflict resolution!
+            # B) Blind Conflict! Notify overlay immediately (category="searching" so Autoplay waits for Stage-2!), then run Stage-2 conflict resolution!
             if callable(on_conflict_preview):
                 try:
                     on_conflict_preview(
                         Advice(
-                            category="disagree",
+                            category="searching",
                             headline=f"SWEEPY: {sw_label}  ⚡  {src_tag}: {ind_label}",
                             subline=f"Resolving conflict... ({src_tag}: {ind_reason})",
                             highlight_facility=sweepy_advice.highlight_facility,

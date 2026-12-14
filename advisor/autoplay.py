@@ -1,15 +1,20 @@
 from __future__ import annotations
 
+import json
 import os
+import subprocess
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
 import cv2
+import numpy as np
 
 from advisor.config import AdvisorConfig, PROJECT_ROOT
 from advisor.formatter import Advice
+from advisor.second_brain import _extract_json_object, find_agy_binary, resolve_agy_model
 from advisor.vision import (
     detect_event_choice_centers,
     find_green_buttons,
@@ -90,11 +95,40 @@ RUNNING_STYLE_POINTS: dict[int, tuple[float, float]] = {
 
 NEUTRAL_TAP_POINT: tuple[float, float] = (0.50, 0.34)
 STRATEGY_BTN_POINT: tuple[float, float] = (0.78, 0.72)
-SEE_RESULTS_POINT: tuple[float, float] = (0.32, 0.92)
-MODAL_CONFIRM_RIGHT: tuple[float, float] = (0.68, 0.67)
-BOTTOM_CENTER_CTA: tuple[float, float] = (0.50, 0.89)
+SEE_RESULTS_POINT: tuple[float, float] = (0.31, 0.91)
+MODAL_CLOSE_LEFT: tuple[float, float] = (0.28, 0.65)
+MODAL_CONFIRM_RIGHT: tuple[float, float] = (0.71, 0.65)
+WISDOM_ABSORB_TREE: tuple[float, float] = (0.715, 0.922)
+WISDOM_ABSORB_CONFIRM: tuple[float, float] = (0.715, 0.714)
+BOTTOM_CENTER_CTA: tuple[float, float] = (0.50, 0.91)
 
 AUTO_PAUSE_CATEGORIES = frozenset({"finish", "skills", "evolve", "minigame", "error", "info"})
+
+
+def _draw_normalized_grid(bgr: np.ndarray) -> np.ndarray:
+    """Overlay a subtle 10x10 normalized coordinate grid (0.1..0.9) to boost multimodal click accuracy."""
+    out = bgr.copy()
+    h, w = out.shape[:2]
+    if h < 100 or w < 100:
+        return out
+    overlay = out.copy()
+    for step in range(1, 10):
+        frac = step / 10.0
+        px = int(round(frac * w))
+        py = int(round(frac * h))
+        cv2.line(overlay, (px, 0), (px, h), (255, 220, 60), 1)
+        cv2.line(overlay, (0, py), (w, py), (255, 220, 60), 1)
+    cv2.addWeighted(overlay, 0.30, out, 0.70, 0, out)
+    for step in range(1, 10):
+        frac = step / 10.0
+        px = int(round(frac * w))
+        py = int(round(frac * h))
+        lbl = f".{step}"
+        cv2.putText(out, lbl, (max(2, px - 10), 16), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 3, cv2.LINE_AA)
+        cv2.putText(out, lbl, (max(2, px - 10), 16), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 255), 1, cv2.LINE_AA)
+        cv2.putText(out, lbl, (4, min(h - 4, py + 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 3, cv2.LINE_AA)
+        cv2.putText(out, lbl, (4, min(h - 4, py + 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 255), 1, cv2.LINE_AA)
+    return out
 
 
 class AutoPlayer:
@@ -125,10 +159,16 @@ class AutoPlayer:
         self._dry_run: bool = bool(config.data.get("autoplay_dry_run", False))
         self._scenario_id: int = 5
         self._turn: int = 0
+        self._sp: int = 0
+        self._has_ramonu: bool = False
+        self._career_id: int = 0
+        self._ramonu_paused_career: int = -1
         self._state_gen: int = 0
         self._pending_advice: Advice | None = None
         self._pending_gen: int = 0
         self._last_acted_gen: int = -1
+        self._last_action_ts: float = 0.0
+        self._watchdog_nudges: int = 0
 
         self._worker = threading.Thread(target=self._run_loop, name="sweepy-autoplay", daemon=True)
         self._hotkey_thread = threading.Thread(target=self._hotkey_loop, name="sweepy-f8", daemon=True)
@@ -192,7 +232,13 @@ class AutoPlayer:
             with self._lock:
                 self._scenario_id = int(t.get("scenario_id") or self._scenario_id)
                 self._turn = int(t.get("turn") or self._turn)
+                self._sp = int(t.get("sp") or 0)
+                self._has_ramonu = bool(t.get("has_ramonu", self._has_ramonu))
+                cid = int(t.get("single_mode_chara_id") or 0)
+                if cid > 0 and cid != self._career_id:
+                    self._career_id = cid
                 self._state_gen += 1
+                self._watchdog_nudges = 0
         elif etype == "advice":
             adv = ev.get("advice")
             if not isinstance(adv, Advice):
@@ -201,6 +247,7 @@ class AutoPlayer:
                 self._state_gen += 1
                 self._pending_advice = adv
                 self._pending_gen = self._state_gen
+                self._watchdog_nudges = 0
                 self._wake_event.set()
 
     # ------------------------------------------------------------------
@@ -321,16 +368,57 @@ class AutoPlayer:
                     continue
                 adv = self._pending_advice
                 gen = self._pending_gen
-                if adv is None or gen == self._last_acted_gen:
+                if adv is None:
                     continue
                 if adv.category == "searching":
                     continue
-                self._last_acted_gen = gen
+                if gen == self._last_acted_gen:
+                    # Gentle idle/animation watchdog: if game didn't advance after acting
+                    # (e.g. Trophy/Fan/Inspiration popup or cutscene), nudge green CTA or tap!
+                    idle_elapsed = time.monotonic() - self._last_action_ts
+                    if self._last_action_ts > 0 and idle_elapsed >= 5.0:
+                        if self._watchdog_nudges >= 8:
+                            self.set_enabled(False, reason="Idle watchdog: screen did not advance")
+                            continue
+                        self._watchdog_nudges += 1
+                        self._last_action_ts = time.monotonic()
+                        nudges = self._watchdog_nudges
+                    else:
+                        continue
+                else:
+                    nudges = 0
+                    self._last_acted_gen = gen
+                    self._last_action_ts = time.monotonic()
+                    self._watchdog_nudges = 0
                 scen_id = self._scenario_id
                 turn = self._turn
+                sp_now = self._sp
+                has_ramonu = self._has_ramonu
+                career_id = self._career_id
+                ramonu_done = (self._ramonu_paused_career == career_id)
+
+            if nudges > 0:
+                self._run_watchdog_step(nudges, adv, gen, turn)
+                continue
 
             if adv.category in AUTO_PAUSE_CATEGORIES:
                 self.set_enabled(False, reason=f"Manual step: {adv.headline}")
+                continue
+
+            # Optional one-time pit-stop for Mejiro Ramonu SSR TE velocity skill purchases
+            if (
+                has_ramonu
+                and not ramonu_done
+                and turn >= 12
+                and sp_now >= 240
+                and adv.category in ("training", "rest", "outing", "disagree")
+            ):
+                with self._lock:
+                    self._ramonu_paused_career = career_id
+                self.set_enabled(
+                    False,
+                    reason=f"Ramonu TE pit-stop (T{turn}, {sp_now} SP) — buy velocity skills then press F8!",
+                )
                 continue
 
             delay = float(self.config.data.get("autoplay_delay", 0.55))
@@ -375,6 +463,203 @@ class AutoPlayer:
             return self._click_norm(hwnd, pane, chosen[0], chosen[1], f"{label} [green]")
         return self._click_norm(hwnd, pane, fallback[0], fallback[1], f"{label} [fallback]")
 
+    def _dismiss_blocking_modal_if_present(self, hwnd: int, pane: Rect, gen: int) -> bool:
+        """
+        If a "Wisdom Acquired!" or similar mid-screen modal is open (green Confirm on right at y~0.60-0.69),
+        click its left "Close" button so the Home buttons underneath are clickable.
+        """
+        bgr = grab_bgr(pane)
+        if bgr is None:
+            return True
+        modal_btns = [
+            b for b in find_green_buttons(bgr, y_min=0.59, y_max=0.70)
+            if b[0] >= 0.55
+        ]
+        if modal_btns:
+            if not self._click_norm(hwnd, pane, MODAL_CLOSE_LEFT[0], MODAL_CLOSE_LEFT[1], "Dismiss Modal (Close)"):
+                return False
+            return self._sleep_check(0.55, gen)
+        return True
+
+    def _ask_agy_vision_recovery(
+        self,
+        bgr: np.ndarray,
+        adv: Advice,
+        turn: int,
+        *,
+        context_note: str = "",
+    ) -> dict[str, Any] | None:
+        """
+        Save a gridded screenshot of the stuck 9:16 play pane and ask local `agy` CLI
+        to identify what screen we are on and return the exact normalized (x, y) click
+        (or 'scroll_down' / 'wait' / 'pause').
+        """
+        agy_bin = find_agy_binary()
+        if not agy_bin:
+            return None
+
+        vision_dir = PROJECT_ROOT / "snapshots" / "vision_recovery"
+        try:
+            vision_dir.mkdir(parents=True, exist_ok=True)
+            ts = datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:-3]
+            img_path = vision_dir / f"stuck_t{turn:02d}_{ts}.jpg"
+            gridded = _draw_normalized_grid(bgr)
+            cv2.imwrite(str(img_path), gridded, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+        except Exception as exc:
+            self._log(f"Vision recovery failed saving screenshot: {exc}")
+            return None
+
+        model = resolve_agy_model(self.config.data.get("second_brain_model") or "gemini-4-hydrogen-low")
+        act_json = json.dumps(adv.action or {}, ensure_ascii=False)
+        prompt = (
+            f"Umamusume Autoplay is stuck on Turn {turn}. "
+            f"Desired advice: {adv.headline} (category={adv.category}, action={act_json}). "
+            f"{context_note}\n"
+            f"Read the screenshot at {img_path} (it has a cyan normalized coordinate grid from 0.0 to 1.0 on both x and y axes).\n"
+            "Decide the SINGLE safest next UI action to progress toward the desired advice:\n"
+            "- If a popup/modal blocks the desired action: click 'Confirm'/'Absorb'/'OK'/'Next' if it matches the desired advice, "
+            "or 'Close'/'Cancel' if we want to dismiss it and return to Home.\n"
+            "- If we are on a cutscene/trophy/fans/inspiration/reward screen: click the green Next/Close button or neutral top-center.\n"
+            "- If we need to scroll a list (e.g. Races list) to find the target item: return action='scroll_down' at x=0.50, y=0.65.\n"
+            "- If a loading spinner or mid-training animation is clearly playing: return action='wait'.\n"
+            "- SAFETY: NEVER click Skills, Buy, Alarm Clock, Give Up, Retire, or Reset. "
+            "If human intervention is needed (Alarm Clock, Skill screen, Career complete, Network error, or risky unknown modal), return action='pause'.\n"
+            'Reply ONLY with a single raw JSON object: {"action": "click"|"scroll_down"|"wait"|"pause", "x": 0.50, "y": 0.85, "label": "short button name", "reason": "short 1-sentence reason"}'
+        )
+
+        cmd = [
+            agy_bin,
+            "-p",
+            prompt,
+            "--output-format",
+            "json",
+            "--model",
+            model,
+            "--disable-slash-commands",
+            "--mode",
+            "auto",
+            "--add-dir",
+            str(vision_dir),
+            "--print-timeout",
+            "25s",
+        ]
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        t0 = time.monotonic()
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+                creationflags=creationflags,
+            )
+        except Exception as exc:
+            self._log(f"AGY Vision Recovery error: {exc}")
+            return None
+
+        elapsed_ms = int((time.monotonic() - t0) * 1000)
+        raw_out = (proc.stdout or "").strip()
+        outer = _extract_json_object(raw_out) if raw_out else None
+        resp_text = str(outer.get("response") or "") if isinstance(outer, dict) else raw_out
+        parsed = _extract_json_object(resp_text) if resp_text else None
+        if not isinstance(parsed, dict):
+            self._log(f"AGY Vision Recovery returned non-JSON ({elapsed_ms}ms)")
+            return None
+
+        parsed["_latency_ms"] = elapsed_ms
+        parsed["_image"] = str(img_path)
+        try:
+            log_line = {
+                "ts": datetime.now().isoformat(timespec="seconds"),
+                "turn": turn,
+                "advice": adv.headline,
+                "image": img_path.name,
+                "latency_ms": elapsed_ms,
+                "decision": {k: v for k, v in parsed.items() if not k.startswith("_")},
+            }
+            with (vision_dir / "vision_log.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(log_line, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+        return parsed
+
+    def _run_watchdog_step(self, nudges: int, adv: Advice, gen: int, turn: int) -> None:
+        """
+        Handle stuck screens when no new Frida packet arrives after acting:
+        - Nudge #1, #3, #5, #7: fast zero-token OpenCV green CTA / neutral tap (handles cutscenes/trophies).
+        - Nudge #2, #4, #6: escalate screenshot to AGY Vision Recovery for pixel-accurate unsticking!
+        """
+        found = find_game_window(self.config.data["process_name"])
+        if found is None:
+            return
+        hwnd, client_rect = found
+        pane = self._resolve_pane(client_rect)
+        bgr = grab_bgr(pane)
+        if bgr is None:
+            return
+
+        if nudges in (2, 4, 6):
+            self._log(f"Stuck ({nudges} nudges) — forwarding screenshot to AGY Vision Recovery...")
+            res = self._ask_agy_vision_recovery(
+                bgr,
+                adv,
+                turn,
+                context_note=f"No Frida state change after {nudges} watchdog nudges.",
+            )
+            # Re-verify screen didn't already advance while AGY was looking at the screenshot!
+            if not self._still_valid(gen):
+                self._log("Game advanced while AGY Vision was analyzing — skipping stale vision click.")
+                return
+            if isinstance(res, dict):
+                v_act = str(res.get("action") or "").strip().lower()
+                v_label = str(res.get("label") or "Vision Target").strip()[:40]
+                v_reason = str(res.get("reason") or "").strip()[:100]
+                v_ms = int(res.get("_latency_ms") or 0)
+                if v_act == "pause":
+                    self._log(f"[Vision {v_ms}ms] PAUSE: {v_reason}")
+                    self.set_enabled(False, reason=f"Vision pause: {v_reason or v_label}")
+                    return
+                if v_act == "wait":
+                    self._log(f"[Vision {v_ms}ms] WAIT: {v_reason}")
+                    with self._lock:
+                        self._last_action_ts = time.monotonic()
+                    return
+                if v_act == "scroll_down":
+                    nx = float(res.get("x") or 0.50)
+                    ny = float(res.get("y") or 0.65)
+                    nx = min(0.90, max(0.10, nx))
+                    ny = min(0.90, max(0.15, ny))
+                    sx, sy = pane.to_screen(nx, ny)
+                    self._log(f"[Vision {v_ms}ms] SCROLL DOWN at ({nx:.2f},{ny:.2f}): {v_reason}")
+                    if not self._dry_run:
+                        focus_window(hwnd)
+                        scroll_screen(sx, sy, -4)
+                    with self._lock:
+                        self._last_action_ts = time.monotonic()
+                    return
+                if v_act == "click":
+                    try:
+                        nx = float(res.get("x"))
+                        ny = float(res.get("y"))
+                    except (TypeError, ValueError):
+                        nx, ny = -1.0, -1.0
+                    if 0.03 <= nx <= 0.97 and 0.05 <= ny <= 0.98:
+                        self._log(f"[Vision {v_ms}ms] CLICK '{v_label}' ({nx:.2f},{ny:.2f}): {v_reason}")
+                        self._click_norm(hwnd, pane, nx, ny, f"AGY Vision: {v_label}")
+                        with self._lock:
+                            self._last_action_ts = time.monotonic()
+                        return
+                self._log(f"[Vision {v_ms}ms] Unusable response ({v_act!r}); falling back to OpenCV nudge.")
+
+        btns = find_green_buttons(bgr, y_min=0.62, y_max=0.97)
+        if btns:
+            chosen = max(btns, key=lambda b: (b[1], b[0]))
+            self._click_norm(hwnd, pane, chosen[0], chosen[1], f"Watchdog CTA #{nudges}")
+        else:
+            self._click_norm(hwnd, pane, NEUTRAL_TAP_POINT[0], NEUTRAL_TAP_POINT[1], f"Watchdog Tap #{nudges}")
+
     def _execute_advice(
         self,
         hwnd: int,
@@ -395,11 +680,11 @@ class AutoPlayer:
             return
 
         if adv.raw_op == "race_end":
-            for _ in range(6):
+            for _ in range(8):
                 if not self._still_valid(gen):
                     return
                 self._click_green_or_fallback(hwnd, pane, BOTTOM_CENTER_CTA, "Race Next", y_min=0.78, y_max=0.98)
-                if not self._sleep_check(1.0, gen):
+                if not self._sleep_check(0.95, gen):
                     return
             return
 
@@ -441,6 +726,8 @@ class AutoPlayer:
             if fac not in TRAINING_FACILITY_POINTS:
                 self._log(f"Unknown training facility: {fac!r}")
                 return
+            if not self._dismiss_blocking_modal_if_present(hwnd, pane, gen):
+                return
             tx, ty = home["training"]
             if not self._click_norm(hwnd, pane, tx, ty, "Training Menu"):
                 return
@@ -457,6 +744,8 @@ class AutoPlayer:
 
         # 4) Rest / Infirmary
         if kind in ("rest", "infirmary"):
+            if not self._dismiss_blocking_modal_if_present(hwnd, pane, gen):
+                return
             bx, by = home[kind]
             if not self._click_norm(hwnd, pane, bx, by, kind.title()):
                 return
@@ -471,6 +760,8 @@ class AutoPlayer:
 
         # 5) Recreation / Outing (Solo vs Pal/Group)
         if kind == "outing":
+            if not self._dismiss_blocking_modal_if_present(hwnd, pane, gen):
+                return
             bx, by = home["recreation"]
             if not self._click_norm(hwnd, pane, bx, by, "Recreation"):
                 return
@@ -487,23 +778,47 @@ class AutoPlayer:
                 self._click_norm(hwnd, pane, 0.50, 0.35, "Solo Outing Card")
             return
 
-        # 6) Grand Masters Goddess Wisdom (Insight Tree -> green Absorb button at ~0.72, 0.92)
+        # 6) Grand Masters Goddess Wisdom (3-step calibrated from live recordings:
+        #    [Wisdom Acquired Confirm OR Home Tree] -> Insight Tree Absorb (0.715, 0.922) -> Confirm Absorb (0.715, 0.714))
         if kind == "wisdom":
             if "wisdom" not in home:
                 self._log("Wisdom button not mapped for this scenario")
                 return
-            # On Race Days (e.g., Turn 48/72/78), the Tree button is on the right at (0.82, 0.84)
-            is_raceday = turn in (48, 72, 78) and "wisdom_raceday" in home
-            wx, wy = home["wisdom_raceday"] if is_raceday else home["wisdom"]
-            if not self._click_norm(hwnd, pane, wx, wy, "Goddess Wisdom / Tree"):
+            bgr0 = grab_bgr(pane)
+            tree_btns = find_green_buttons(bgr0, y_min=0.86, y_max=0.96) if bgr0 is not None else []
+            modal_btns = [b for b in (find_green_buttons(bgr0, y_min=0.59, y_max=0.70) if bgr0 is not None else []) if b[0] >= 0.55]
+            if tree_btns:
+                # Already on Insight Tree screen!
+                pass
+            elif modal_btns:
+                # "Wisdom Acquired!" popup is on screen -> click green Confirm to open Insight Tree directly!
+                chosen = max(modal_btns, key=lambda b: b[0])
+                if not self._click_norm(hwnd, pane, chosen[0], chosen[1], "Wisdom Acquired Confirm"):
+                    return
+                if not self._sleep_check(0.75, gen):
+                    return
+            else:
+                # On Home screen -> click Tree button (race days shift Tree to right at 0.82, 0.84)
+                is_raceday = turn in (48, 72, 78) and "wisdom_raceday" in home
+                wx, wy = home["wisdom_raceday"] if is_raceday else home["wisdom"]
+                if not self._click_norm(hwnd, pane, wx, wy, "Goddess Wisdom / Tree"):
+                    return
+                if not self._sleep_check(0.75, gen):
+                    return
+
+            # Step 2: Click green "Absorb" button on Insight Tree screen
+            if not self._click_green_or_fallback(hwnd, pane, WISDOM_ABSORB_TREE, "Insight Tree Absorb", y_min=0.85, y_max=0.97):
                 return
-            if not self._sleep_check(0.75, gen):
+            if not self._sleep_check(0.65, gen):
                 return
-            self._click_green_or_fallback(hwnd, pane, (0.72, 0.92), "Absorb Wisdom", y_min=0.84, y_max=0.97)
+            # Step 3: Click green "Absorb" button on Confirmation modal
+            self._click_green_or_fallback(hwnd, pane, WISDOM_ABSORB_CONFIRM, "Confirm Absorb Wisdom", y_min=0.66, y_max=0.78)
             return
 
         # 7) Grand Live Concert
         if kind == "concert":
+            if not self._dismiss_blocking_modal_if_present(hwnd, pane, gen):
+                return
             cx, cy = home.get("concert", (0.50, 0.80))
             if not self._click_norm(hwnd, pane, cx, cy, "Start Concert"):
                 return
@@ -513,6 +828,8 @@ class AutoPlayer:
 
         # 8) Races (Mandatory, Voluntary, and Grand Masters Goddess Races)
         if kind in ("race", "venus_race"):
+            if not self._dismiss_blocking_modal_if_present(hwnd, pane, gen):
+                return
             self._execute_race(hwnd, pane, act, gen, home)
             return
 
@@ -563,7 +880,28 @@ class AutoPlayer:
                             if not self._sleep_check(0.55, gen):
                                 return
                 if found_pt is None:
-                    self._log(f"Could not find voluntary race '{race_name}' via OCR — pausing for manual pick.")
+                    # Escalate to AGY Vision to locate the voluntary race card before pausing
+                    bgr_v = grab_bgr(pane)
+                    if bgr_v is not None and race_name:
+                        self._log(f"OCR missed '{race_name}' — asking AGY Vision to locate race card...")
+                        vres = self._ask_agy_vision_recovery(
+                            bgr_v,
+                            Advice(category="race", headline=f"ENTER RACE: {race_name}", action=act),
+                            self._turn,
+                            context_note=f"We are on the Races list looking for the race named '{race_name}'. Return click coordinates on that race card if visible, or pause if not found.",
+                        )
+                        if not self._still_valid(gen):
+                            return
+                        if isinstance(vres, dict) and str(vres.get("action") or "").lower() == "click":
+                            try:
+                                vx, vy = float(vres["x"]), float(vres["y"])
+                                if 0.05 <= vx <= 0.95 and 0.10 <= vy <= 0.85:
+                                    found_pt = (vx, vy)
+                                    self._log(f"AGY Vision located '{race_name}' at ({vx:.2f},{vy:.2f})")
+                            except (TypeError, ValueError, KeyError):
+                                pass
+                if found_pt is None:
+                    self._log(f"Could not find voluntary race '{race_name}' via OCR/Vision — pausing for manual pick.")
                     self.set_enabled(False, reason=f"Pick race manually: {race_name}")
                     return
                 if not self._click_norm(hwnd, pane, found_pt[0], found_pt[1], f"Race: {race_name}"):

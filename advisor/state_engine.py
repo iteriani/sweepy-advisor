@@ -789,8 +789,14 @@ class AdvisorEngine:
             return
         card_id = chara.get("card_id")
         turn = int(chara.get("turn") or 0)
+        support_ids = {
+            int(c.get("support_card_id") or 0)
+            for c in (chara.get("support_card_array") or [])
+            if isinstance(c, dict)
+        }
         telemetry: dict[str, Any] = {
             "card_id": card_id,
+            "single_mode_chara_id": int(chara.get("single_mode_chara_id") or 0),
             "chara_name": self.mdb.card_name(card_id),
             "scenario_id": self._scenario_id,
             "scenario_label": SCENARIO_LABELS.get(self._scenario_id, f"Scenario {self._scenario_id}"),
@@ -801,6 +807,7 @@ class AdvisorEngine:
             "mood": int(chara.get("motivation") or 3),
             "sp": int(chara.get("skill_point") or 0),
             "fans": int(chara.get("fans") or 0),
+            "has_ramonu": (30134 in support_ids),
             "stats": {
                 "speed": (int(chara.get("speed") or 0), int(chara.get("max_speed") or 1200)),
                 "stamina": (int(chara.get("stamina") or 0), int(chara.get("max_stamina") or 1200)),

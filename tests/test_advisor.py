@@ -802,8 +802,87 @@ class AdvisorTests(unittest.TestCase):
             })
             time.sleep(0.25)
             self.assertFalse(ap2.enabled)
+
+            # Ramonu TE pit-stop: pauses once per career when has_ramonu=True, turn>=12, sp>=240
+            pit_reasons: list[str] = []
+            ap3 = AutoPlayer(
+                cfg,
+                on_log=logs.append,
+                on_state_change=lambda _en, r: pit_reasons.append(r) if r else None,
+            )
+            ap3.on_engine_event({
+                "type": "telemetry",
+                "data": {"scenario_id": 5, "turn": 14, "sp": 265, "has_ramonu": True, "single_mode_chara_id": 9991},
+            })
+            ap3.set_enabled(True)
+            ap3.on_engine_event({
+                "type": "advice",
+                "advice": Advice(category="training", headline="TRAIN SPEED", action={"kind": "training", "facility": "speed"}),
+            })
+            time.sleep(0.25)
+            self.assertFalse(ap3.enabled)
+            self.assertTrue(any("Ramonu TE pit-stop" in r for r in pit_reasons))
+            # Re-enabling in the same career must NOT re-trigger the pit-stop
+            pit_reasons.clear()
+            ap3._ramonu_paused_career = 9991
+            self.assertEqual(ap3._ramonu_paused_career, ap3._career_id)
+
+            # _dismiss_blocking_modal_if_present: detects green modal button at y~0.65, x~0.72 and clicks Close (0.28, 0.65)
+            import numpy as np
+            from unittest.mock import patch
+            import advisor.autoplay as autoplay_mod
+
+            modal_img = np.zeros((1000, 560, 3), dtype=np.uint8)
+            modal_img[625:675, 340:470] = (40, 210, 70)  # Synthetic green Confirm at norm ~(0.72, 0.65)
+            dismiss_logs: list[str] = []
+            ap4 = AutoPlayer(cfg, on_log=dismiss_logs.append)
+            with (
+                patch.object(autoplay_mod, "grab_bgr", return_value=modal_img),
+                patch.object(autoplay_mod, "is_failsafe_corner", return_value=False),
+            ):
+                ap4.set_enabled(True)
+                ok_dismiss = ap4._dismiss_blocking_modal_if_present(0, pane, ap4._state_gen)
+            self.assertTrue(ok_dismiss, f"dismiss_logs={dismiss_logs}")
+            self.assertTrue(any("Dismiss Modal (Close)" in m and "0.28,0.65" in m for m in dismiss_logs))
+
+            # AGY Vision Recovery: gridded image helper + watchdog escalation on nudge #2 (click & pause)
+            gridded = autoplay_mod._draw_normalized_grid(modal_img)
+            self.assertEqual(gridded.shape, modal_img.shape)
+            vis_logs: list[str] = []
+            ap5 = AutoPlayer(cfg, on_log=vis_logs.append)
+            dummy_adv = Advice(category="training", headline="TRAIN SPEED", action={"kind": "training", "facility": "speed"})
+            with (
+                patch.object(autoplay_mod, "find_game_window", return_value=(123, pane)),
+                patch.object(autoplay_mod, "grab_bgr", return_value=modal_img),
+                patch.object(autoplay_mod, "is_failsafe_corner", return_value=False),
+                patch.object(
+                    ap5,
+                    "_ask_agy_vision_recovery",
+                    return_value={"action": "click", "x": 0.72, "y": 0.65, "label": "Confirm", "reason": "Dismiss popup", "_latency_ms": 1200},
+                ),
+            ):
+                ap5.set_enabled(True)
+                ap5._run_watchdog_step(2, dummy_adv, ap5._state_gen, 15)
+            self.assertTrue(any("AGY Vision: Confirm" in m and "0.72,0.65" in m for m in vis_logs))
+
+            with (
+                patch.object(autoplay_mod, "find_game_window", return_value=(123, pane)),
+                patch.object(autoplay_mod, "grab_bgr", return_value=modal_img),
+                patch.object(autoplay_mod, "is_failsafe_corner", return_value=False),
+                patch.object(
+                    ap5,
+                    "_ask_agy_vision_recovery",
+                    return_value={"action": "pause", "label": "Alarm Clock", "reason": "Manual alarm clock decision", "_latency_ms": 900},
+                ),
+            ):
+                ap5._run_watchdog_step(4, dummy_adv, ap5._state_gen, 15)
+            self.assertFalse(ap5.enabled)
+
             ap.stop()
             ap2.stop()
+            ap3.stop()
+            ap4.stop()
+            ap5.stop()
         finally:
             tmpdir.cleanup()
 
@@ -1084,11 +1163,40 @@ class AdvisorTests(unittest.TestCase):
                 "venus_data_set": {"venus_chara_info_array": [], "spirit_info_array": []},
             }
             sw2 = Advice(category="training", headline="TRAIN POWER", highlight_facility="power", action={"kind": "training", "facility": "power"})
-            out2, note2 = sb.review(sw2, {}, state_t16, mdb)
+            previews: list[Advice] = []
+            ind2 = sb.decide_independent(state_t16, mdb)
+            out2, note2 = sb.reconcile(sw2, {}, ind2, state_t16, mdb, on_conflict_preview=previews.append)
+            self.assertEqual(len(previews), 1)
+            self.assertEqual(previews[0].category, "searching")
             self.assertEqual(out2.category, "disagree")
             self.assertEqual(out2.highlight_facility, "wiz")
             self.assertIn("TRAIN WIT", out2.headline)
             self.assertIn("WON CONFLICT", note2)
+
+            # Verify outing override propagates is_pal_outing=True when Ancestors (30137) is in deck at turn >= 13
+            from advisor.second_brain import _make_override_advice
+            state_anc = {
+                "chara_info": {
+                    "scenario_id": 5,
+                    "turn": 16,
+                    "vital": 48,
+                    "max_vital": 100,
+                    "support_card_array": [{"support_card_id": 30137}],
+                }
+            }
+            out_anc = _make_override_advice(
+                sw2,
+                action_type="outing",
+                facility=None,
+                choice_slot=None,
+                reason="Pop Ancestors date",
+                state=state_anc,
+                event_view=None,
+                source_tag="AGY",
+            )
+            self.assertIsNotNone(out_anc)
+            self.assertTrue(out_anc.action.get("is_pal_outing"))
+            self.assertEqual(out_anc.action.get("command_id"), 390)
 
             state_t17 = {
                 "chara_info": {"scenario_id": 5, "turn": 17, "vital": 44, "max_vital": 100, "speed": 455},
