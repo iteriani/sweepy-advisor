@@ -333,8 +333,11 @@ EXPERT STRATEGY & USER PRIORITIES (HIGHEST PRIORITY FIRST):
      * Ignore fragment stat bonuses except as minor tiebreakers — color & Wisdom pacing matter far more!
    - Anchor schedule: Start locking RED in Slot 1/5 during Classic Oct-Dec (T43-47), Senior Oct-Dec (T67-71), and Finale prep (T73-77). Watch for clustered Nov/Dec G1 goal races so they don't ruin Red pacing!
    - CRITICAL FRAGMENT-TURN MATH: Activating a Goddess Burst consumes that turn with 0 fragments gained!
-     * If a RED burst is ALREADY READY with `turns_until_red_anchor <= 4` (T44-47, T68-71, T74-77), popping it leaves <=3 fragment turns to collect 8 fragments (mathematically impossible!) -> DO NOT pick "wisdom"; HOLD Red and take a safe training/rest/outing instead!
-     * Even at `turns_until_red_anchor == 5` (T43 or T67), popping leaves only 4 fragment turns to collect 8 fragments (requires 2.0/turn every single turn!) -> STRONGLY PREFER HOLDING Red unless you have BOTH a huge burst training AND Ancestors passion/double-rainbow pace to realistically rebuild 8 fragments in 4 turns!
+     * If a RED burst is ALREADY READY with `turns_until_red_anchor <= 4` (T44-47, T68-71, T74-77), popping it leaves <=3 fragment turns to collect 8 fragments (NO TIME — mathematically impossible!) -> ALWAYS HOLD Red and take a safe training/rest/outing instead!
+     * POST-SECOND-SUMMER SENIOR YEAR (T65-T71): Once Red is ready after Second Summer, it is almost always better to HOLD Red for T72 Super WBC rather than trying to pop AND rebuild another Red — you need to be 100% certain (e.g. T65-T66 with `ancestors_passion_active == true` and huge double-fragment pace) to ever pop early! Same caution at T43 (Classic Early Oct, only 4 fragment turns left).
+   - 50/50 SHARD & FINALS VALUE TRADEOFF (DON'T OVER-FORCE RED!):
+     * We ARE willing to accept a 50/50 shard roll (or take a strong Blue burst in Finals T73-T77) when a non-Red training has HUGE stats (e.g., +30+ more stats/SP than the Red option)!
+     * Especially in Finals prep (T73-T77), T78 Red's bonus over a good T77 Blue/Yellow burst is only ~45 stats + 39 SP — NEVER throw away a monster +60 stat / +25 SP rainbow just to avoid a 50/50 or force Red on T78!
    - Check `other_command_shards` too (Rest/Outing/Race can also carry a needed Red or double fragment!).
 3. WISDOM ORDER, LEVEL MILESTONES & BURST EXECUTION:
    - First Wisdom of Year 1 should ALWAYS be BLUE (Hint Rate Up +20% speeds early bonds; After-Training Event Up +20 boosts Ancestors procs).
@@ -1578,6 +1581,26 @@ class SecondBrain:
             )
             return rule_adv, rule_note
 
+        # Also protect against popping Red when turns_left <= 4 even if Stage-2 conflict resolution yielded to Sweepy!
+        if force_llm_hold_red and turns_left <= 4 and sweepy_advice.category == "wisdom":
+            fb_adv = self._fallback_hold_red(sweepy_advice, state, pyramid, turn)
+            if fb_adv is not None:
+                note = f"2nd Brain HARD HOLD: Never pop Red at T{turn} ({turns_left - 1} frag turns left before T{anchor})"
+                self._log_turn(
+                    ctx=ctx,
+                    state=state,
+                    sweepy_advice=sweepy_advice,
+                    sweepy_raw_decision=decision,
+                    turn_tags=turn_tags,
+                    source="rule",
+                    verdict="override",
+                    final_advice=fb_adv,
+                    reason=note,
+                    latency_ms=int((time.monotonic() - t0) * 1000),
+                    independent_pick=independent_pick,
+                )
+                return fb_adv, note
+
         # ---- Stage 2: Compare blind independent pick against Sweepy ----
         ind_act = independent_pick.get("action") if isinstance(independent_pick, dict) else None
         ind_err = str(independent_pick.get("error") or "") if isinstance(independent_pick, dict) else ""
@@ -1929,11 +1952,13 @@ class SecondBrain:
             if overridden is not None:
                 return overridden, f"2nd Brain OVERRIDE: Pop RED before T{turn} action/race", False
 
-        # Rule 3: Flag if Sweepy wants to pop a ready RED burst 1-5 turns BEFORE T48 / T72 / T78.
+        # Rule 3: Flag if Sweepy wants to pop a ready RED burst too close to T48 / T72 / T78.
         # Popping consumes the current turn with 0 fragments, leaving only (turns_left - 1) turns to rebuild 8 fragments!
+        # Also after Second Summer (T65-T71), holding a ready Red for T72 Super WBC is strongly preferred.
         anchor, turns_left = next_red_anchor(turn)
+        in_post_summer_senior = (anchor == 72 and 65 <= turn <= 71)
         if (
-            turns_left in (1, 2, 3, 4, 5)
+            (turns_left in (1, 2, 3, 4, 5) or in_post_summer_senior)
             and pyramid.get("ready_burst") == "Red"
             and sweepy_advice.category == "wisdom"
         ):
@@ -1941,6 +1966,7 @@ class SecondBrain:
 
         # Rule 4: Actively aim for RED shards in Red-anchor prep windows (Classic Oct-Dec T43-47,
         # Senior Oct-Dec T67-71, GM Finale prep T73-77) when Red isn't locked yet AND 8/8 is still reachable.
+        # Respect the 50/50 / huge-stats tradeoff: NEVER sacrifice a massive stat/SP rainbow just to force Red!
         in_red_window = (43 <= turn <= 47) or (67 <= turn <= 71) or (73 <= turn <= 77)
         bottom_count = int(pyramid.get("bottom_count") or 0)
         frags_needed = max(0, 8 - bottom_count)
@@ -1964,7 +1990,7 @@ class SecondBrain:
                 slot5 = pyramid.get("slot5")
                 counts = pyramid.get("counts") or {"Red": 0, "Blue": 0, "Yellow": 0}
                 # Need Red urgently if: next slot is color-setting (1 or 5), OR Red is one of the two
-                # candidate colors and is tied/behind the rival color!
+                # candidate colors and is strictly behind (willing to take 50/50 if stats are huge!).
                 need_red = (
                     next_slot in (1, 5)
                     or (slot1 == "Red" and slot5 and slot5 != "Red" and counts["Red"] <= counts[slot5])
@@ -1980,12 +2006,14 @@ class SecondBrain:
                             red_candidates,
                             key=lambda f: (1 if (f.get("shard") or {}).get("double") else 0, f["total_stat"] + f["sp"]),
                         )
-                        # If we need >1 fragment/turn to reach 8/8 in time, don't sacrifice a massive stat click for a weak 1-shard Red!
                         tight_pace = frags_needed > max(1, turns_left)
                         best_is_double = bool((best_red.get("shard") or {}).get("double"))
                         picked_val = int(picked_row["total_stat"] + picked_row["sp"]) if picked_row else 0
                         red_val = int(best_red["total_stat"] + best_red["sp"])
-                        worth_override = (not tight_pace) or best_is_double or (picked_val - red_val <= 18)
+                        val_gap = picked_val - red_val
+                        # Never throw away a monster rainbow (>30 stat+SP gap; >20 in Finals T73-77) just to force Red!
+                        max_allowed_gap = 20 if anchor == 78 else (18 if tight_pace and not best_is_double else 30)
+                        worth_override = val_gap <= max_allowed_gap
                         if worth_override:
                             slot_reason = f"Lock Slot {next_slot} RED" if next_slot in (1, 5) else "Build RED majority"
                             overridden = _make_override_advice(
