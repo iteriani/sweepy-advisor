@@ -96,8 +96,11 @@ RUNNING_STYLE_POINTS: dict[int, tuple[float, float]] = {
 NEUTRAL_TAP_POINT: tuple[float, float] = (0.50, 0.34)
 STRATEGY_BTN_POINT: tuple[float, float] = (0.78, 0.72)
 SEE_RESULTS_POINT: tuple[float, float] = (0.31, 0.91)
+RACE_SKIP_POINT: tuple[float, float] = (0.94, 0.955)
 MODAL_CLOSE_LEFT: tuple[float, float] = (0.28, 0.65)
+INSIGHT_TREE_CLOSE_LEFT: tuple[float, float] = (0.28, 0.92)
 MODAL_CONFIRM_RIGHT: tuple[float, float] = (0.71, 0.65)
+RACE_DETAILS_CONFIRM: tuple[float, float] = (0.72, 0.72)
 WISDOM_ABSORB_TREE: tuple[float, float] = (0.715, 0.922)
 WISDOM_ABSORB_CONFIRM: tuple[float, float] = (0.715, 0.714)
 BOTTOM_CENTER_CTA: tuple[float, float] = (0.50, 0.91)
@@ -525,8 +528,9 @@ class AutoPlayer:
 
     def _dismiss_blocking_modal_if_present(self, hwnd: int, pane: Rect, gen: int) -> bool:
         """
-        If a "Wisdom Acquired!" or similar mid-screen modal is open (green Confirm on right at y~0.60-0.69),
-        click its left "Close" button so the Home buttons underneath are clickable.
+        If a "Wisdom Acquired!" modal (green Confirm on right at y~0.60-0.69) or the
+        Insight Tree screen (green Absorb on right at y~0.87-0.95) is open while we want
+        a non-wisdom Home action, click its left "Close" button so Home is accessible.
         """
         bgr = grab_bgr(pane)
         if bgr is None:
@@ -537,6 +541,14 @@ class AutoPlayer:
         ]
         if modal_btns:
             if not self._click_norm(hwnd, pane, MODAL_CLOSE_LEFT[0], MODAL_CLOSE_LEFT[1], "Dismiss Modal (Close)"):
+                return False
+            return self._sleep_check(0.55, gen)
+        tree_btns = [
+            b for b in find_green_buttons(bgr, y_min=0.87, y_max=0.95)
+            if b[0] >= 0.58
+        ]
+        if tree_btns and not self._is_home_rest_visible(bgr):
+            if not self._click_norm(hwnd, pane, INSIGHT_TREE_CLOSE_LEFT[0], INSIGHT_TREE_CLOSE_LEFT[1], "Close Insight Tree"):
                 return False
             return self._sleep_check(0.55, gen)
         return True
@@ -579,6 +591,7 @@ class AutoPlayer:
             "Decide the SINGLE safest next UI action to progress toward the desired advice:\n"
             "- If a popup/modal blocks the desired action: click 'Confirm'/'Absorb'/'OK'/'Next' if it matches the desired advice, "
             "or 'Close'/'Cancel' if we want to dismiss it and return to Home.\n"
+            "- If a race is running or showing the race intro/cutscene: ALWAYS click the circular Skip Race ('>>|') button in the bottom-right corner at x=0.94, y=0.955 (do NOT return 'wait' when Skip Race is visible!).\n"
             "- If we are on a cutscene/trophy/fans/inspiration/reward screen: click the green Next/Close button or neutral top-center.\n"
             "- If we need to scroll a list (e.g. Races list) to find the target item: return action='scroll_down' at x=0.50, y=0.65.\n"
             "- If a loading spinner or mid-training animation is clearly playing: return action='wait'.\n"
@@ -780,13 +793,33 @@ class AutoPlayer:
         if adv.raw_op == "race_prediction":
             if "ALARM CLOCK" in adv.headline.upper():
                 self.set_enabled(False, reason=adv.headline)
+                return
+            # Advance past lineup/paddock and actively click bottom-right Skip Race ('>>|') until race_end arrives!
+            for _ in range(14):
+                if not self._still_valid(gen):
+                    return
+                bgr = grab_bgr(pane)
+                btns = find_green_buttons(bgr, y_min=0.85, y_max=0.94) if bgr is not None else []
+                centered = [b for b in btns if 0.38 <= b[0] <= 0.62]
+                right_side = [b for b in btns if b[0] > 0.62]
+                if centered:
+                    if not self._click_norm(hwnd, pane, centered[0][0], centered[0][1], "Race Lineup Start"):
+                        return
+                elif right_side:
+                    if not self._click_norm(hwnd, pane, SEE_RESULTS_POINT[0], SEE_RESULTS_POINT[1], "See Results"):
+                        return
+                else:
+                    if not self._click_norm(hwnd, pane, RACE_SKIP_POINT[0], RACE_SKIP_POINT[1], "Skip Race (>>|)"):
+                        return
+                if not self._sleep_check(1.05, gen):
+                    return
             return
 
         if adv.raw_op == "race_end":
             for _ in range(8):
                 if not self._still_valid(gen):
                     return
-                self._click_green_or_fallback(hwnd, pane, BOTTOM_CENTER_CTA, "Race Next", y_min=0.78, y_max=0.98)
+                self._click_green_or_fallback(hwnd, pane, BOTTOM_CENTER_CTA, "Race Next", y_min=0.78, y_max=0.94)
                 if not self._sleep_check(0.95, gen):
                     return
             return
@@ -969,9 +1002,10 @@ class AutoPlayer:
                 rx, ry = home["mandatory_race"]
                 if not self._click_norm(hwnd, pane, rx, ry, "Mandatory Race"):
                     return
-                if not self._sleep_check(0.85, gen):
+                if not self._sleep_check(0.90, gen):
                     return
-                self._click_green_or_fallback(hwnd, pane, BOTTOM_CENTER_CTA, "Race Confirm", y_min=0.75, y_max=0.96)
+                # Race Details modal green 'Race' button sits at ~(0.72, 0.72); fallback also covers bottom CTA
+                self._click_green_or_fallback(hwnd, pane, RACE_DETAILS_CONFIRM, "Race Confirm", y_min=0.66, y_max=0.94)
             else:
                 # Voluntary race: open Races list, find race_name via OCR (scrolling if needed)
                 rx, ry = home["races"]
