@@ -896,6 +896,23 @@ class AdvisorTests(unittest.TestCase):
             out_43, _ = sb.review(sweepy_spd, {}, state_t43, mdb)
             self.assertEqual(out_43.highlight_facility, "power")
             self.assertIn("Lock Slot 1 RED", out_43.subline)
+
+            # 5) Extra Training: Sweepy picks Choice #1 (-5 Energy / +5 single stat) -> Always override to Choice #2 (+5 Energy)!
+            state_et = {
+                "chara_info": {"scenario_id": 5, "turn": 6, "vital": 70, "max_vital": 100},
+                "unchecked_event_array": [{"event_id": 7017, "story_id": 501002715}],
+            }
+            ev_view_et = {
+                "event_name": "Extra Training",
+                "choices": [
+                    {"slot": 1, "energy": "Energy -5", "stats": "+5 to trained stat (1 stat only)"},
+                    {"slot": 2, "energy": "Energy +5", "stats": ""},
+                ],
+            }
+            sweepy_et = Advice(category="event", headline="PICK CHOICE #1", highlight_choice_slot=1, action={"kind": "event", "choice_slot": 1, "choice_count": 2})
+            out_et, _ = sb.review(sweepy_et, {}, state_et, mdb, event_view=ev_view_et)
+            self.assertEqual(out_et.highlight_choice_slot, 2)
+            self.assertIn("PICK CHOICE #2", out_et.headline)
             sb.close()
         finally:
             tmpdir.cleanup()

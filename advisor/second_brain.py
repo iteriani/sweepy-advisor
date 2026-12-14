@@ -322,9 +322,12 @@ DEFAULT BEHAVIOR:
   concrete strategic mistake!
 
 EXPERT RULES & USER PRIORITIES (HIGHEST PRIORITY FIRST):
-1. SENIOR YEAR NEW YEAR EVENT ("New Year's Shrine Visit", Turn 49):
-   - ALWAYS pick the SP option (Choice #3, +35 SP) over All Stats (Choice #2) or Energy!
-   - Also on Junior->Classic New Year (T25), if Energy is already high (e.g. from T24 Red Burst), prefer SP (+20) over Energy.
+1. KEY EVENT RULES & ACCURATE PAYOFFS:
+   - SENIOR YEAR NEW YEAR ("New Year's Shrine Visit", Turn 49): ALWAYS pick Choice #3 (SP +35) over All Stats (+8 each) or Energy (+30).
+   - EXTRA TRAINING (post-training -5 Energy vs +5 Energy event): Choice #1 ONLY gives +5 to 1 trained stat for -5 Energy (NOT +25 stats!). ALWAYS pick Choice #2 (+5 Energy).
+   - CLASSIC YEAR NEW YEAR ("New Year's Resolutions", Turn 25): Choice #1 ONLY gives +25 to 1 single stat (NOT +50!). Choice #2 = Energy +20, Choice #3 = SP +20. Prefer Energy +20 if low energy, or SP +20 if energy is already high (e.g., after T24 Red Burst), over +25 single stat when appropriate.
+   - ANCESTORS POST-TRAINING ("A Change of Pace with the Goddesses"): Choice #1 = +1 RED Fragment (Darley), Choice #2 = +1 BLUE Fragment (Godolphin), Choice #3 = +1 YELLOW Fragment (Byerley). Pick by fragment/Wisdom strategy (e.g. Red in Oct-Dec / Finale prep, Blue early Y1), NOT by minor +4 stat noise!
+   - Note: `active_event` previews on generic/race events (like "Victory!") come from empirical diffs and may occasionally union stats from multiple runs; don't get fooled by inflated multi-stat previews.
 2. MANDATORY RED BURSTS (Darley Arabian) AT CLASSIC LATE DEC (T48), SENIOR LATE DEC (T72), & FINALS (T78):
    - Red Burst gives +50 Energy, +4 Mood, Lv6 facilities for 1 turn, AND +35% Race Bonus.
    - CRITICAL MECHANIC: Grow Up Race (T24), WBC (T48), and Super WBC (T72) run immediately after your Late Dec action with NO Wisdom button inside them — you MUST activate a ready Red Burst BEFORE taking your T48/T72 action (whether training, rest, or G1 race) so +35% RB applies to both any Late Dec race/secret event AND the End-of-Year GM race!
@@ -1398,14 +1401,37 @@ class SecondBrain:
         scen_id: int,
         pyramid: dict[str, Any],
     ) -> tuple[Advice | None, str, bool]:
-        # Rule 1: Senior Year New Year ("New Year's Shrine Visit", Turn 49) -> Pick SP (Choice #3)
+        # Rule 1a: Senior Year New Year ("New Year's Shrine Visit", Turn 49) -> Pick SP (Choice #3)
+        # Rule 1b: "Extra Training" (-5 Energy / +5 single stat vs +5 Energy) -> Always pick +5 Energy (Choice #2)
         if sweepy_advice.category == "event":
             events = state.get("unchecked_event_array") or []
             ev0 = events[0] if isinstance(events, list) and events and isinstance(events[0], dict) else {}
             story_id = int(ev0.get("story_id") or 0)
             ev_name = (event_view or {}).get("event_name") or (mdb.story_name(story_id) if story_id else "")
+            ev_low = ev_name.lower()
+
+            if ev_low == "extra training":
+                energy_slot = 2
+                for c in (event_view or {}).get("choices") or []:
+                    if "Energy +5" in str(c.get("energy") or ""):
+                        energy_slot = int(c["slot"])
+                        break
+                if sweepy_advice.highlight_choice_slot != energy_slot:
+                    overridden = _make_override_advice(
+                        sweepy_advice,
+                        action_type="event",
+                        facility=None,
+                        choice_slot=energy_slot,
+                        reason="Extra Training -> Always take +5 Energy (Choice #1 is only +5 to 1 stat, not +25)",
+                        state=state,
+                        event_view=event_view,
+                        source_tag="2nd Brain",
+                    )
+                    if overridden is not None:
+                        return overridden, f"2nd Brain OVERRIDE: Extra Training -> Choice #{energy_slot} (+5 Energy)", False
+
             is_senior_ny = (
-                "shrine visit" in ev_name.lower()
+                "shrine visit" in ev_low
                 or (turn == 49 and story_id > 0 and story_id % 1000 == 102)
             )
             if is_senior_ny:
@@ -1420,7 +1446,7 @@ class SecondBrain:
                         action_type="event",
                         facility=None,
                         choice_slot=sp_slot,
-                        reason=f"Senior New Year -> Pick SP (+35) instead of Stats",
+                        reason="Senior New Year -> Pick SP (+35) instead of Stats",
                         state=state,
                         event_view=event_view,
                         source_tag="2nd Brain",

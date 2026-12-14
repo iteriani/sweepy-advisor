@@ -19,6 +19,38 @@ IGNORE_KEYS = frozenset({
     "succession_trained_chara_id_2",
 })
 
+# High-frequency generic events whose empirical diffs get poisoned when Dumper's
+# outcomes.json unions stats across different trainings, races, or trainees.
+_CURATED_EVENT_CARDS: dict[str, dict[int, dict[str, str]]] = {
+    "Extra Training": {
+        0: {"energy": "Energy -5", "stats": "+5 to trained stat (1 stat only)", "hints": "", "conditions": ""},
+        1: {"energy": "Energy +5", "stats": "", "hints": "", "conditions": ""},
+    },
+    "New Year's Resolutions": {
+        0: {"energy": "", "stats": "+25 to 1 trainee stat (only +25)", "hints": "", "conditions": ""},
+        1: {"energy": "Energy +20", "stats": "", "hints": "", "conditions": ""},
+        2: {"energy": "", "stats": "SP +20", "hints": "", "conditions": ""},
+    },
+    "New Year's Shrine Visit": {
+        0: {"energy": "Energy +30", "stats": "", "hints": "", "conditions": ""},
+        1: {"energy": "", "stats": "All Stats +8 (+40 total)", "hints": "", "conditions": ""},
+        2: {"energy": "", "stats": "SP +35", "hints": "", "conditions": ""},
+    },
+    "A Change of Pace with the Goddesses": {
+        0: {"energy": "", "stats": "+1 RED Fragment (Darley), minor SP/stat", "hints": "", "conditions": "+[Pure Passion]"},
+        1: {"energy": "", "stats": "+1 BLUE Fragment (Godolphin), minor stat/SP", "hints": "", "conditions": "+[Pure Passion]"},
+        2: {"energy": "", "stats": "+1 YELLOW Fragment (Byerley), minor stat/SP", "hints": "", "conditions": "+[Pure Passion]"},
+    },
+}
+
+_SKIP_MERGE_EVENTS = frozenset({
+    "Extra Training",
+    "New Year's Resolutions",
+    "New Year's Shrine Visit",
+    "A Change of Pace with the Goddesses",
+    "Victory!",
+})
+
 
 class OutcomeTracker:
     """Port of SweepTosher/dumper's live event outcome predictor & self-updating outcomes.json."""
@@ -28,6 +60,7 @@ class OutcomeTracker:
         self.path = Path(path) if path is not None else (DATA_DIR / "outcomes.json")
         self.db: dict[str, Any] = self._load()
         self.event_name: str | None = None
+        self.story_id: int | None = None
         self.choice_map: dict[int, Any] = {}
         self.chara_info_before: dict[str, Any] | None = None
         self.pending_choice_slot: int | None = None
@@ -122,14 +155,17 @@ class OutcomeTracker:
         # Commit outcome diff from the choice just resolved
         if self.pending_select_index is not None and self.pending_choice_slot is not None:
             if isinstance(chara_info, dict) and isinstance(self.chara_info_before, dict) and len(self.choice_map) > 1:
-                diff = self.calculate_diff(self.chara_info_before, chara_info)
                 ev_name = str(self.event_name or "")
-                cnum_str = str(self.pending_choice_slot)
-                idx_str = str(self.pending_select_index)
-                self.db.setdefault(ev_name, {}).setdefault(cnum_str, {})
-                existing = self.db[ev_name][cnum_str].get(idx_str, {})
-                self.db[ev_name][cnum_str][idx_str] = self.merge_diffs(existing, diff)
-                self._save()
+                if ev_name and ev_name not in _SKIP_MERGE_EVENTS:
+                    diff = self.calculate_diff(self.chara_info_before, chara_info)
+                    cnum_str = str(self.pending_choice_slot)
+                    idx_str = str(self.pending_select_index)
+                    # Key by story_id when available so distinct trainee events don't merge
+                    store_key = f"story:{self.story_id}" if self.story_id else ev_name
+                    self.db.setdefault(store_key, {}).setdefault(cnum_str, {})
+                    existing = self.db[store_key][cnum_str].get(idx_str, {})
+                    self.db[store_key][cnum_str][idx_str] = self.merge_diffs(existing, diff)
+                    self._save()
             self.reset_pending()
 
         if not unchecked_events:
@@ -139,6 +175,7 @@ class OutcomeTracker:
         if not isinstance(ev, dict):
             return None
         story_id = ev.get("story_id")
+        sid_int = int(story_id) if isinstance(story_id, int) and not isinstance(story_id, bool) and story_id > 0 else None
         event_name = self.mdb.story_name(story_id)
         contents = ev.get("event_contents_info") if isinstance(ev.get("event_contents_info"), dict) else {}
         choices = contents.get("choice_array") or ev.get("choice_array") or []
@@ -150,14 +187,29 @@ class OutcomeTracker:
             for i, c in enumerate(choices)
         }
         self.event_name = event_name
+        self.story_id = sid_int
         self.choice_map = choice_map
         self.chara_info_before = dict(chara_info) if isinstance(chara_info, dict) else None
         self.pending_choice_slot = None
         self.pending_select_index = None
 
-        db_entry = self.db.get(event_name, {})
+        curated = _CURATED_EVENT_CARDS.get(event_name)
+        story_entry = self.db.get(f"story:{sid_int}", {}) if sid_int else {}
+        db_entry = story_entry or self.db.get(event_name, {})
         cards: list[dict[str, Any]] = []
         for ui_slot, select_index in choice_map.items():
+            if curated is not None and ui_slot in curated:
+                c = curated[ui_slot]
+                cards.append({
+                    "slot": ui_slot + 1,
+                    "index": select_index,
+                    "mapped": True,
+                    "energy": c["energy"],
+                    "stats": c["stats"],
+                    "hints": c["hints"],
+                    "conditions": c["conditions"],
+                })
+                continue
             diff = db_entry.get(str(ui_slot), {}).get(str(select_index))
             cards.append({
                 "slot": ui_slot + 1,
@@ -177,6 +229,7 @@ class OutcomeTracker:
 
     def reset_pending(self) -> None:
         self.event_name = None
+        self.story_id = None
         self.choice_map = {}
         self.chara_info_before = None
         self.pending_choice_slot = None
