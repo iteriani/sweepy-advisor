@@ -335,6 +335,7 @@ EXPERT STRATEGY & USER PRIORITIES (HIGHEST PRIORITY FIRST):
    - CRITICAL FRAGMENT-TURN MATH: Activating a Goddess Burst consumes that turn with 0 fragments gained!
      * If a RED burst is ALREADY READY with `turns_until_red_anchor <= 4` (T44-47, T68-71, T74-77), popping it leaves <=3 fragment turns to collect 8 fragments (NO TIME — mathematically impossible!) -> ALWAYS HOLD Red and take a safe training/rest/outing instead!
      * POST-SECOND-SUMMER SENIOR YEAR (T65-T71): Once Red is ready after Second Summer, it is almost always better to HOLD Red for T72 Super WBC rather than trying to pop AND rebuild another Red — you need to be 100% certain (e.g. T65-T66 with `ancestors_passion_active == true` and huge double-fragment pace) to ever pop early! Same caution at T43 (Classic Early Oct, only 4 fragment turns left).
+   - TRAINING QUALITY FIRST: Always prioritize strong trainings (high stat+SP gains, rainbows, multi-partner bond clicks, or Ancestors rainbow/passion clicks). Only take a weak/bad training as a last resort (when there are no good options or a truly critical Red anchor lock is on its final possible turn) — never throw away a strong training just to chase a minor shard color!
    - 50/50 SHARD & FINALS VALUE TRADEOFF (DON'T OVER-FORCE RED!):
      * We ARE willing to accept a 50/50 shard roll (or take a strong Blue burst in Finals T73-T77) when a non-Red training has HUGE stats (e.g., +30+ more stats/SP than the Red option)!
      * Especially in Finals prep (T73-T77), T78 Red's bonus over a good T77 Blue/Yellow burst is only ~45 stats + 39 SP — NEVER throw away a monster +60 stat / +25 SP rainbow just to avoid a 50/50 or force Red on T78!
@@ -2035,9 +2036,12 @@ class SecondBrain:
                         picked_val = int(picked_row["total_stat"] + picked_row["sp"]) if picked_row else 0
                         red_val = int(best_red["total_stat"] + best_red["sp"])
                         val_gap = picked_val - red_val
-                        # Never throw away a monster rainbow (>30 stat+SP gap; >20 in Finals T73-77) just to force Red!
-                        max_allowed_gap = 20 if anchor == 78 else (18 if tight_pace and not best_is_double else 30)
-                        worth_override = val_gap <= max_allowed_gap
+                        # Keep trainings strong: only take a weak Red training (<22 total stat+SP) as a last resort
+                        # (e.g. Slot 5 when Slot 1 isn't Red, or <=2 turns left), and never give up a big training (>22 gap; >15 in Finals)!
+                        last_resort = (next_slot == 5 and slot1 != "Red") or turns_left <= 2
+                        red_decent = (red_val >= 22) or best_is_double or last_resort
+                        max_allowed_gap = 15 if anchor == 78 else (16 if tight_pace and not best_is_double else 22)
+                        worth_override = red_decent and (val_gap <= max_allowed_gap)
                         if worth_override:
                             slot_reason = f"Lock Slot {next_slot} RED" if next_slot in (1, 5) else "Build RED majority"
                             overridden = _make_override_advice(
