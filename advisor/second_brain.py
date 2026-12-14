@@ -346,9 +346,13 @@ EXPERT STRATEGY & USER PRIORITIES (HIGHEST PRIORITY FIRST):
    - Level 4 Gold Skills (awarded BEFORE Finals — T78 Red does NOT count toward Lv4): Red Lv4 = Wisdom of the Sun (mid-leg, strong), Yellow Lv4 = Wisdom of the Land (final-leg, strong), Blue Lv4 = Wisdom of the Ocean (early accel, usually weaker; 3/3/5 maxes raw SP while 4/3/4 or 3/4/4 secure better gold).
    - BLUE BURST: Every card on that facility gives a hint + bond + 20 SP (25 SP on Wit) AND GUARANTEES Ancestors post-training event if Ancestors is present! Huge value on 3-4+ stacked cards or with Ancestors.
    - YELLOW BURST: Weakest burst (forces all cards to rainbow). Best popped on a sub-training with 0-1 matching cards to catch up lagging stats, NOT on an already-rainbowing facility. Don't stall Yellow and block your next Wisdom chain!
-4. ENERGY, RESTING & ANCESTORS DATES:
+4. ENERGY, FAILURE RISK, RESTING & ANCESTORS DATES:
    - FIRST TWO TURNS (T1-T2): Prioritize keeping energy high (e.g., Recreation/Outing for Mood Up, or Wit training) unless there is a giga training (e.g., 3-4+ stacked partners / Ancestors bond stack).
-   - Before Ancestors dates unlock: rest below ~45% energy, or 1 turn early around <=60% if Rest shows a double fragment (`double: true`).
+   - FAILURE RATE vs TRAINING VALUE (EV): Weigh fail_pct against the training payoff rather than being overly risk-averse!
+     * <=10-12% fail on a GOOD training (strong stats/SP, rainbow, 3+ partner bond click, or Ancestors rainbow/extra token): TAKE IT — do NOT dodge to Rest/Outing just to avoid 5-12% fail!
+     * 13-20% fail: take only for a huge/high-value rainbow or critical Ancestors/double-shard click; otherwise prefer Wit/Outing/Rest.
+     * >20-25% fail: generally Rest / Outing / Wit unless it's an insane jackpot.
+   - Before Ancestors dates unlock: rest below ~45% energy (if no good <=10% training), or 1 turn early around <=60% if Rest shows a double fragment (`double: true`).
    - Once Ancestors dates unlock: prefer Ancestors dates ("outing") + Wit clicks over Rest (only 1-2 Rests per run).
    - Save Ancestors Date #2 (Godolphin, heals ALL negative statuses) until after Date #1 (Darley, +45 energy/+24 SP) & Date #3 (Byerley, +32 energy/+4 max energy) unless curing an active debuff.
    - Cannot date during Summer (T37-40, T61-64) — keep energy healthy going into Summer!
@@ -1495,7 +1499,8 @@ class SecondBrain:
             "Compare BOTH moves critically:\n"
             "- Choose \"sweepy\" if Sweepy's statistical/EV value line is stronger or the difference is minor.\n"
             "- Choose \"second_brain\" if your pick fixes a real Grand Masters strategic error (Red burst anchor timing, "
-            "fragment locking, Senior NY SP, Extra Training +5 energy, Wisdom milestone, or energy/event trap).\n"
+            "fragment locking, Senior NY SP, Extra Training +5 energy, Wisdom milestone, Ancestors rainbow/passion, "
+            "taking a strong <=10-12% fail training over an overly cautious Rest/Outing, or energy/event trap).\n"
             'Reply ONLY with JSON: {"winner": "sweepy" or "second_brain", "reason": "Short 1-sentence justification (max 95 chars)"}'
         )
 
