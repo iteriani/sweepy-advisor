@@ -1066,13 +1066,13 @@ class AdvisorEngine:
         max_skill_skips = 12
         transient_retries = 0
 
-        # Launch Stage-1 blind Second Brain in PARALLEL with Sweepy so it cannot glaze Sweepy
+        # Launch Stage-1 blind Second Brain in PARALLEL with Sweepy when mode/gate wants LLM review
         with self._lock:
             ev_view_snap = dict(self._last_event_view) if isinstance(self._last_event_view, dict) else None
         ind_result: list[dict[str, Any] | None] = [None]
         ind_thread: threading.Thread | None = None
         if (
-            self.second_brain.has_llm_ready()
+            self.second_brain.should_prelaunch_llm(state_snapshot, ev_view_snap)
             and not isinstance(state_snapshot.get("single_mode_finish_common"), dict)
         ):
             def _ind_worker() -> None:
@@ -1284,12 +1284,28 @@ class AdvisorEngine:
                     ),
                 )
 
-        # Wait for the parallel blind Second Brain pick (usually already done or <1s left!)
+        # Wait for the parallel blind Second Brain pick, OR run post-check if agy_smart flagged Sweepy's pick
         if ind_thread is not None and adv.category not in ("continue", "searching", "error", "finish", "info"):
             while ind_thread.is_alive():
                 if _is_stale():
                     return
                 ind_thread.join(timeout=0.15)
+        elif ind_thread is None and self.second_brain.should_postcheck_sweepy(adv, state_snapshot):
+            if not _is_stale():
+                self._emit(
+                    "advice",
+                    advice=Advice(
+                        category="searching",
+                        headline=f"SWEEPY: {adv.headline}",
+                        subline=f"Smart-check triggered — consulting {self.second_brain.llm_backend_label()}...",
+                    ),
+                )
+                ind_result[0] = self.second_brain.decide_independent(
+                    state_snapshot,
+                    self.mdb,
+                    event_view=ev_view_snap,
+                    cancel_event=cancel_ev,
+                )
 
         if _is_stale():
             return

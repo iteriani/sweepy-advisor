@@ -35,7 +35,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--autoplay", action="store_true", help="Start with experimental UI Autoplay enabled (F8 toggles)")
     parser.add_argument("--dry-run", action="store_true", help="Autoplay logs target coordinates without clicking")
     parser.add_argument("--preview-targets", action="store_true", help="Capture game window with click targets and exit")
-    parser.add_argument("--second-brain", type=str, default=None, choices=("agy", "gemini", "rules", "off"), help="Second Brain mode (default: agy)")
+    parser.add_argument("--second-brain", type=str, default=None, choices=("agy", "agy_smart", "gemini", "rules", "off"), help="Second Brain mode (default: agy)")
     parser.add_argument("--second-brain-model", "--gemini-model", dest="gemini_model", type=str, default=None, help="Model for Second Brain (default: gemini-4-hydrogen-low)")
     parser.add_argument("--cli", action="store_true", help="Run in terminal-only mode without the Tkinter overlay")
     parser.add_argument("--config", type=str, default=None, help="Custom path for config.json")

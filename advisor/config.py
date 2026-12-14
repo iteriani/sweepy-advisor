@@ -230,7 +230,7 @@ class AdvisorConfig:
         merged["autoplay_dry_run"] = bool(merged.get("autoplay_dry_run", False))
         merged["record_screens"] = bool(merged.get("record_screens", True))
         sb_mode = str(merged.get("second_brain_mode") or "agy").strip().lower()
-        merged["second_brain_mode"] = sb_mode if sb_mode in ("agy", "gemini", "rules", "off") else "agy"
+        merged["second_brain_mode"] = sb_mode if sb_mode in ("agy", "agy_smart", "gemini", "rules", "off") else "agy"
         merged["second_brain_model"] = str(merged.get("second_brain_model") or "gemini-4-hydrogen-low").strip() or "gemini-4-hydrogen-low"
         env_gkey = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
         merged["gemini_api_key"] = str(merged.get("gemini_api_key") or env_gkey).strip()

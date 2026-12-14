@@ -1114,12 +1114,12 @@ class AdvisorTests(unittest.TestCase):
             self.assertEqual(rows[2]["second_brain"]["verdict"], "agree")
             self.assertEqual(rows[2]["conflict_resolution"]["winner"], "sweepy")
 
-            # Simulate actual player execution (following Sweepy on T17), T48 race with Red active, and end-of-run summary!
+            # Simulate actual player execution picking a 3rd option (Guts!) when Sweepy=Speed & Blind AGY=Rest -> followed_neither!
             after_t17 = {
                 "chara_info": {"scenario_id": 5, "turn": 18, "vital": 53, "max_vital": 100, "speed": 485, "wiz": 330, "skill_point": 200},
                 "venus_data_set": {"venus_chara_info_array": [{"chara_id": 9040, "venus_level": 2}], "venus_spirit_active_effect_info_array": [{"chara_id": 9040}], "spirit_info_array": []},
             }
-            sb.record_execution({"kind": "training", "command_id": 101, "facility": "speed"}, after_t17, result_state=0)
+            sb.record_execution({"kind": "training", "command_id": 103, "facility": "guts"}, after_t17, result_state=0)
             sb.record_race_result(turn=48, program_id=163, race_name="Arima Kinen", result_rank=1, state=after_t17, target_rank=1, mandatory=True)
             sb.record_run_summary(after_t17, mdb, completed=True)
 
@@ -1127,16 +1127,29 @@ class AdvisorTests(unittest.TestCase):
             types = [r["record_type"] for r in rows_all]
             self.assertEqual(types, ["decision", "decision", "decision", "execution", "race_result", "run_summary"])
             exec_row = rows_all[3]
-            self.assertEqual(exec_row["compliance"], "followed_both")
+            self.assertEqual(exec_row["compliance"], "followed_neither")
+            self.assertTrue(exec_row["followed_neither"])
+            self.assertEqual(exec_row["neither_detail"]["actual_label"], "TRAIN GUTS")
             race_row = rows_all[4]
             self.assertTrue(race_row["red_active"])
             summary_row = rows_all[5]
             self.assertEqual(summary_row["decisions"]["independent_conflicts"], 2)
             self.assertEqual(summary_row["decisions"]["conflicts_won_by_sb"], 1)
             self.assertEqual(summary_row["decisions"]["conflicts_won_by_sweepy"], 1)
+            self.assertEqual(summary_row["compliance"]["followed_neither"], 1)
             self.assertEqual(summary_row["anchor_red_hits"]["T48"], True)
             self.assertEqual(summary_row["races"]["wins"], 1)
             self.assertIn("sweepy_training", summary_row["tag_stats"])
+
+            # Verify venus_race mandatory guard & agy_smart gate
+            sb_smart = SecondBrain(mode="agy_smart", agy_binary="fake-agy", log_dir=log_dir)
+            gm_race_adv = Advice(category="race", headline="ENTER GRAND MASTERS RACE", action={"kind": "venus_race"})
+            bad_ind = {"source": "agy_smart", "action": {"kind": "training", "facility": "power", "command_id": 102}, "label": "TRAIN POWER", "reason": "bad", "latency_ms": 10}
+            out_gm, _ = sb_smart.reconcile(gm_race_adv, {}, bad_ind, after_t17, mdb)
+            self.assertEqual(out_gm.category, "race")
+            self.assertTrue(sb_smart.should_postcheck_sweepy(Advice(category="race", headline="ENTER RACE: G3", action={"kind": "race", "mandatory": False}), after_t17))
+            self.assertFalse(sb_smart.should_postcheck_sweepy(gm_race_adv, after_t17))
+            sb_smart.close()
             sb.close()
         finally:
             tmpdir.cleanup()

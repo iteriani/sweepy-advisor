@@ -331,7 +331,7 @@ EXPERT STRATEGY & USER PRIORITIES (HIGHEST PRIORITY FIRST):
      * Slots 1 & 5 decide the candidate colors. Same color in 1 & 5 = locked; different = majority color across all 8 wins (tie = 50/50).
      * Non-Wit rainbow = 2 fragments; Wit rainbow = 40% 2 / 60% 1; Rest/Outing/Race = 20% 2 / 80% 1; Career Goal Race = 2; Ancestors post-training = +1 chosen color (only way to get 3 in 1 turn).
      * Ignore fragment stat bonuses except as minor tiebreakers — color & Wisdom pacing matter far more!
-   - Anchor schedule: Start locking RED in Slot 1/5 during Classic Oct-Dec (T43-47), Senior Oct-Dec (T67-71), and Finale prep (T73-77). Watch for clustered Nov/Dec G1 goal races so they don't ruin Red pacing!
+   - Anchor schedule: Start locking RED in Slot 1/5 during Classic Oct-Dec (T43-47), Senior Post-Summer Sep-Dec (T65-71 — watch out for back-to-back Oct/Nov G1s like Mainichi Okan + Tenno Sho Autumn!), and Finale prep (T73-77).
    - CRITICAL FRAGMENT-TURN MATH: Activating a Goddess Burst consumes that turn with 0 fragments gained!
      * If a RED burst is ALREADY READY with `turns_until_red_anchor <= 4` (T44-47, T68-71, T74-77), popping it leaves <=3 fragment turns to collect 8 fragments (NO TIME — mathematically impossible!) -> ALWAYS HOLD Red and take a safe training/rest/outing instead!
      * POST-SECOND-SUMMER SENIOR YEAR (T65-T71): Once Red is ready after Second Summer, it is almost always better to HOLD Red for T72 Super WBC rather than trying to pop AND rebuild another Red — you need to be 100% certain (e.g. T65-T66 with `ancestors_passion_active == true` and huge double-fragment pace) to ever pop early! Same caution at T43 (Classic Early Oct, only 4 fragment turns left).
@@ -943,8 +943,9 @@ class SecondBrain:
             "compliance": {
                 "followed_both": 0,
                 "followed_second_brain": 0,
+                "followed_blind_agy": 0,
                 "followed_sweepy": 0,
-                "human_override": 0,
+                "followed_neither": 0,
                 "unreviewed": 0,
             },
             "tag_stats": {},  # tag -> {"total": n, "overrides": n, "human_overrides": n}
@@ -1027,7 +1028,11 @@ class SecondBrain:
     @staticmethod
     def _norm_mode(raw: Any) -> str:
         val = str(raw or "agy").strip().lower()
-        return val if val in ("agy", "gemini", "rules", "off") else "agy"
+        return val if val in ("agy", "agy_smart", "gemini", "rules", "off") else "agy"
+
+    def _is_agy_mode(self, mode: str | None = None) -> bool:
+        m = self.mode if mode is None else mode
+        return m in ("agy", "agy_smart")
 
     def configure(
         self,
@@ -1043,9 +1048,9 @@ class SecondBrain:
                 if new_mode != self.mode:
                     self.mode = new_mode
                     self._llm_exhausted = False
-                    if new_mode == "agy" and not self._agy_binary:
+                    if self._is_agy_mode(new_mode) and not self._agy_binary:
                         self._agy_binary = find_agy_binary()
-                    if new_mode != "agy" and self._agy_session is not None:
+                    if not self._is_agy_mode(new_mode) and self._agy_session is not None:
                         old_agy = self._agy_session
                         self._agy_session = None
             if api_key is not None:
@@ -1109,7 +1114,7 @@ class SecondBrain:
         with self._lock:
             if self._llm_exhausted:
                 return False
-            if self.mode == "agy":
+            if self._is_agy_mode():
                 if not self._agy_binary:
                     self._agy_binary = find_agy_binary()
                 return bool(self._agy_binary)
@@ -1119,11 +1124,94 @@ class SecondBrain:
 
     def llm_backend_label(self) -> str:
         with self._lock:
+            if self.mode == "agy_smart":
+                return f"Antigravity Smart ({resolve_agy_model(self.model)})"
             if self.mode == "agy":
                 return f"Antigravity ({resolve_agy_model(self.model)})"
             if self.mode == "gemini":
                 return f"Gemini ({self.model})"
             return self.mode
+
+    def should_prelaunch_llm(self, state: dict[str, Any], event_view: dict[str, Any] | None = None) -> bool:
+        """Decide whether to pre-launch blind Stage-1 LLM in parallel with Sweepy."""
+        with self._lock:
+            mode = self.mode
+        if not self.has_llm_ready():
+            return False
+        if mode != "agy_smart":
+            return True
+
+        # Option 1 (agy_smart): Only pre-launch on high-leverage strategic board states
+        chara = state.get("chara_info") if isinstance(state.get("chara_info"), dict) else {}
+        turn = int(chara.get("turn") or 0)
+        vital = int(chara.get("vital") or 100)
+        scen_id = int(chara.get("scenario_id") or (5 if isinstance(state.get("venus_data_set"), dict) else 3))
+        pyramid = parse_gm_pyramid(state) if scen_id == 5 else {}
+
+        # Multi-choice events: review mapped events (skip unmapped support events & Tier-1 auto-handled events)
+        if event_view and event_view.get("choices"):
+            ev_name = str(event_view.get("event_name") or "").lower()
+            if ev_name in ("extra training", "new year's shrine visit"):
+                return False
+            return any(bool(c.get("mapped")) for c in event_view.get("choices") or [])
+
+        # Skip mandatory race-only turns unless Red burst is ready
+        facs = _extract_facility_table(state, {})
+        if facs and not any(f.get("enabled", True) for f in facs):
+            return bool(pyramid and pyramid.get("ready_burst") == "Red" and not pyramid.get("active_goddess"))
+
+        if turn in (1, 2, 35, 36, 59, 60):
+            return True
+        if vital <= 50:
+            return True
+        if scen_id == 5 and pyramid:
+            if (43 <= turn <= 48) or (65 <= turn <= 78):
+                return True
+            if pyramid.get("ready_burst") or pyramid.get("active_goddess") == "Blue":
+                return True
+            next_slot = int(pyramid.get("bottom_count") or 0) + 1
+            _, lagging = goddess_milestone_info(turn, pyramid.get("levels") or {})
+            if next_slot in (1, 5) and lagging:
+                return True
+        return False
+
+    def should_postcheck_sweepy(self, sweepy_advice: Advice, state: dict[str, Any]) -> bool:
+        """In agy_smart mode, catch Sweepy blind spots even on turns we didn't pre-launch."""
+        with self._lock:
+            mode = self.mode
+        if mode != "agy_smart" or not self.has_llm_ready():
+            return False
+        if sweepy_advice.category in ("continue", "searching", "error", "finish", "info"):
+            return False
+        act = sweepy_advice.action or {}
+        if sweepy_advice.category == "race":
+            if bool(act.get("mandatory")) or str(act.get("kind") or "") == "venus_race":
+                return False
+            return True  # Voluntary race -> verify against board!
+
+        chara = state.get("chara_info") if isinstance(state.get("chara_info"), dict) else {}
+        vital = int(chara.get("vital") or 100)
+        if sweepy_advice.category in ("rest", "outing") and vital >= 55:
+            return True
+
+        if sweepy_advice.category == "training":
+            facs = _extract_facility_table(state, {})
+            safe_facs = [f for f in facs if f.get("enabled", True) and f["fail_pct"] <= 15]
+            picked_fac = str(act.get("facility") or sweepy_advice.highlight_facility or "")
+            picked_row = next((f for f in safe_facs if f["facility"] == picked_fac), None)
+            if picked_row and safe_facs:
+                best_val = max(f["total_stat"] + f["sp"] for f in safe_facs)
+                picked_val = picked_row["total_stat"] + picked_row["sp"]
+                if picked_fac == "wiz" and vital >= 85 and (best_val - picked_val) >= 10:
+                    return True
+                if (best_val - picked_val) >= 16:
+                    return True
+                _anc_pos, passion_on = _detect_ancestors_state(state)
+                if not passion_on and not picked_row.get("has_ancestors"):
+                    anc_row = next((f for f in safe_facs if f.get("has_ancestors")), None)
+                    if anc_row is not None and (picked_val - (anc_row["total_stat"] + anc_row["sp"])) <= 12:
+                        return True
+        return False
 
     def _append_log_record(self, rec: dict[str, Any]) -> None:
         try:
@@ -1159,7 +1247,7 @@ class SecondBrain:
             with self._lock:
                 self._decision_seq += 1
                 dec_id = self._decision_seq
-                eff_model = resolve_agy_model(self.model) if self.mode == "agy" else self.model
+                eff_model = resolve_agy_model(self.model) if self._is_agy_mode() else self.model
                 cur_mode = self.mode
 
                 self._run_stats["trainee"] = str(ctx.get("trainee") or self._run_stats["trainee"])
@@ -1206,6 +1294,8 @@ class SecondBrain:
                     "turn_tags": list(turn_tags),
                     "sweepy_action": dict(sweepy_advice.action or {}),
                     "sweepy_headline": sweepy_advice.headline,
+                    "blind_sb_action": dict(independent_pick.get("action") or {}) if isinstance(independent_pick, dict) else {},
+                    "blind_sb_label": str(independent_pick.get("label") or "") if isinstance(independent_pick, dict) else "",
                     "final_action": dict(final_advice.action or {}),
                     "final_headline": final_advice.headline,
                     "before_metrics": _snapshot_chara_metrics(state),
@@ -1280,25 +1370,36 @@ class SecondBrain:
                     matched_tags = list(last.get("turn_tags") or [])
                     sw_act = last.get("sweepy_action") or {}
                     fn_act = last.get("final_action") or {}
+                    blind_act = last.get("blind_sb_action") or {}
+                    matched_sw = _actions_match(actual_action, sw_act)
+                    matched_fn = _actions_match(actual_action, fn_act)
+                    matched_blind = bool(blind_act) and _actions_match(actual_action, blind_act)
+
                     if last.get("verdict") == "override":
-                        if _actions_match(actual_action, fn_act):
+                        if matched_fn:
                             compliance = "followed_second_brain"
-                        elif _actions_match(actual_action, sw_act):
+                        elif matched_sw:
                             compliance = "followed_sweepy"
+                        elif matched_blind:
+                            compliance = "followed_blind_agy"
                         else:
-                            compliance = "human_override"
+                            compliance = "followed_neither"
                     else:
-                        if _actions_match(actual_action, sw_act) or _actions_match(actual_action, fn_act):
+                        if matched_sw or matched_fn:
                             compliance = "followed_both"
+                        elif matched_blind:
+                            compliance = "followed_blind_agy"
                         else:
-                            compliance = "human_override"
+                            compliance = "followed_neither"
                     last["executed"] = True
 
                 self._run_stats["compliance"][compliance] = self._run_stats["compliance"].get(compliance, 0) + 1
-                if compliance == "human_override":
+                if compliance in ("followed_neither", "followed_blind_agy"):
                     for tag in matched_tags:
-                        st = self._run_stats["tag_stats"].setdefault(tag, {"total": 0, "overrides": 0, "human_overrides": 0})
-                        st["human_overrides"] += 1
+                        st = self._run_stats["tag_stats"].setdefault(tag, {"total": 0, "overrides": 0, "human_overrides": 0, "followed_neither": 0, "blind_conflicts": 0})
+                        st["human_overrides"] = st.get("human_overrides", 0) + 1
+                        if compliance == "followed_neither":
+                            st["followed_neither"] = st.get("followed_neither", 0) + 1
 
                 if actual_action.get("kind") == "wisdom":
                     gcol = str(actual_action.get("goddess") or after_pyr.get("active_goddess") or "")
@@ -1315,8 +1416,16 @@ class SecondBrain:
                 "turn": turn,
                 "actual_action": actual_action,
                 "compliance": compliance,
+                "followed_neither": compliance == "followed_neither",
                 "delta": delta,
             }
+            if compliance == "followed_neither" and last is not None:
+                rec["neither_detail"] = {
+                    "sweepy_headline": last.get("sweepy_headline"),
+                    "blind_sb_label": last.get("blind_sb_label"),
+                    "final_headline": last.get("final_headline"),
+                    "actual_label": _short_action_label(actual_action),
+                }
             if result_state is not None:
                 rec["command_result_state"] = int(result_state)
             if after_pyr:
@@ -1540,8 +1649,10 @@ class SecondBrain:
             "- Choose \"sweepy\" if Sweepy's EV pick is reasonable/close, recovers energy pre-Summer (T35-36/T59-60), "
             "or enters a high-value G1 race for fans/SP.\n"
             "- Choose \"second_brain\" ONLY if your pick fixes a clear, concrete Grand Masters mistake (Red anchor timing, "
-            "balancing lagging Goddess colors toward 1/1/1->2/2/2->3/3/3, Senior NY SP, Extra Training +5 energy when not capped, "
-            "guaranteed Blue-Burst Ancestors proc, skipping a bad filler G3 race for a strong rainbow, or dodging a clearly bad fail/event trap).\n"
+            "locking Slot 1 Red on T43/T65-67 with a solid training, balancing lagging Goddess colors toward 1/1/1->2/2/2->3/3/3, "
+            "Senior NY SP, Extra Training +5 energy when not capped, guaranteed Blue-Burst Ancestors proc, "
+            "beating a weak Wit click at >=85-100% energy with a stronger Speed/Stamina/Ancestors training, "
+            "skipping a bad filler G3 race for a strong rainbow, or dodging a clearly bad fail/event trap).\n"
             'Reply ONLY with JSON: {"winner": "sweepy" or "second_brain", "reason": "Short 1-sentence justification (max 95 chars)"}'
         )
 
@@ -1661,15 +1772,20 @@ class SecondBrain:
         # ---- Stage 2: Compare blind independent pick against Sweepy ----
         ind_act = independent_pick.get("action") if isinstance(independent_pick, dict) else None
         ind_err = str(independent_pick.get("error") or "") if isinstance(independent_pick, dict) else ""
-        src_tag = "AGY" if mode == "agy" else "Gemini"
+        src_tag = "AGY" if self._is_agy_mode(mode) else "Gemini"
 
-        # Guard illegal mismatches (mandatory race vs training, Blue/Yellow wisdom on race turn, or event vs non-event)
+        # Guard illegal mismatches (mandatory / GM end-of-year race vs training, Blue/Yellow wisdom on race turn, or event vs non-event)
         if isinstance(ind_act, dict):
-            sw_is_mand_race = sweepy_advice.category == "race" and bool((sweepy_advice.action or {}).get("mandatory"))
+            sw_act = sweepy_advice.action or {}
+            sw_is_mand_race = sweepy_advice.category == "race" and (
+                bool(sw_act.get("mandatory"))
+                or str(sw_act.get("kind") or "") == "venus_race"
+                or "GRAND MASTERS RACE" in sweepy_advice.headline.upper()
+            )
             if sw_is_mand_race:
-                # Only Red Burst helps a race turn; NEVER pop Blue or Yellow on a mandatory race!
+                # Only Red Burst helps a race turn; NEVER pop Blue or Yellow on a mandatory/GM race!
                 if not (ind_act.get("kind") == "wisdom" and pyramid.get("ready_burst") == "Red"):
-                    ind_act = dict(sweepy_advice.action)
+                    ind_act = dict(sw_act)
                     independent_pick = dict(independent_pick or {}, action=ind_act, label="RACE")
             elif sweepy_advice.category == "event" and ind_act.get("kind") != "event":
                 ind_act = None
@@ -1872,17 +1988,17 @@ class SecondBrain:
             )
             return sweepy_advice, note
 
-        if mode == "rules":
+        if mode in ("rules", "agy_smart"):
             self._log_turn(
                 ctx=ctx,
                 state=state,
                 sweepy_advice=sweepy_advice,
                 sweepy_raw_decision=decision,
                 turn_tags=turn_tags,
-                source="rules",
+                source="agy_smart_skip" if mode == "agy_smart" else "rules",
                 verdict="agree",
                 final_advice=sweepy_advice,
-                reason="No rule override triggered",
+                reason="Smart gate: routine turn trusted to Sweepy" if mode == "agy_smart" else "No rule override triggered",
                 latency_ms=int((time.monotonic() - t0) * 1000),
             )
         return sweepy_advice, ""
@@ -2029,9 +2145,9 @@ class SecondBrain:
             return None, "", True
 
         # Rule 4: Actively aim for RED shards in Red-anchor prep windows (Classic Oct-Dec T43-47,
-        # Senior Oct-Dec T67-71, GM Finale prep T73-77) when Red isn't locked yet AND 8/8 is still reachable.
+        # Senior Post-Summer Sep-Dec T65-71, GM Finale prep T73-77) when Red isn't locked yet AND 8/8 is still reachable.
         # Respect the 50/50 / huge-stats tradeoff: NEVER sacrifice a massive stat/SP rainbow just to force Red!
-        in_red_window = (43 <= turn <= 47) or (67 <= turn <= 71) or (73 <= turn <= 77)
+        in_red_window = (43 <= turn <= 47) or (65 <= turn <= 71) or (73 <= turn <= 77)
         bottom_count = int(pyramid.get("bottom_count") or 0)
         frags_needed = max(0, 8 - bottom_count)
         red_still_reachable = frags_needed <= (2 * max(0, turns_left))
@@ -2335,7 +2451,7 @@ class SecondBrain:
         cancel_event: threading.Event | None = None,
     ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, str]:
         """Shared low-level JSON caller for both persistent `agy` and direct `gemini`."""
-        if mode == "agy":
+        if mode in ("agy", "agy_smart"):
             try:
                 sess = self._get_agy_session()
                 if sess is None:
