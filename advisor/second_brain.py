@@ -313,7 +313,7 @@ _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
 SECOND_BRAIN_SYSTEM_PROMPT = """\
 You are the Second Brain for Umamusume: Pretty Derby (Grand Masters & Grand Live).
 Sweepy (an RL neural search bot) has already proposed a move. Your job is to review
-Sweepy's move using expert Grand Masters minmaxxer strategy (Victoria Frontier + EGoose)
+Sweepy's move using expert Grand Masters strategy (Catcherlp GM Guide + Victoria Frontier/EGoose)
 and the user's explicit priorities.
 
 DEFAULT BEHAVIOR:
@@ -324,20 +324,35 @@ DEFAULT BEHAVIOR:
 EXPERT RULES & USER PRIORITIES (HIGHEST PRIORITY FIRST):
 1. SENIOR YEAR NEW YEAR EVENT ("New Year's Shrine Visit", Turn 49):
    - ALWAYS pick the SP option (Choice #3, +35 SP) over All Stats (Choice #2) or Energy!
-   - If Sweepy picked Stats or Energy, OVERRIDE to Choice #3.
-2. AIM FOR RED BURST (Darley Arabian) AT CLASSIC LATE DEC (T48), SENIOR LATE DEC (T72), AND GRAND MASTERS FINAL (T78):
-   - Red gives +50 Energy + 35% Race Bonus on End-of-Year races (+ Arima Kinen on T72!) and the Grand Masters Final (T78).
-   - Anchor schedule: Early Oct (T43 Classic / T67 Senior) and Post-Senior (T73) start locking RED in bottom-row slot 1 or slot 5 (slots 1 & 5 decide burst color; if different, majority wins; tie is 50/50).
-   - If a RED burst is ALREADY READY on T46-47, T70-71, or T76-77 and Sweepy tries to pop Red early ("wisdom"), OVERRIDE to HOLD Red and pick the best training/rest instead (unless energy is dangerously low and no safe move exists).
-   - If a RED burst is READY on T48, T72, or T78 and Sweepy tries to enter the race without popping Red first, OVERRIDE to "wisdom" (activate Darley Arabian first!).
-   - During T43-47, T67-71, and T73-77, if Red is NOT yet locked (slots 1..8 don't guarantee Red) and we can take a decent RED-shard training/rest/outing or Red choice on a Goddess/Ancestor shard event (especially for slot 1 or slot 5!), prefer locking Red over a marginally higher non-Red training.
-3. GODDESS BURST HIERARCHY:
-   - Red (+50 energy + 35% race bonus) and Blue (hints + 20-25 SP per support head) are much stronger than Yellow (all-rainbow).
-   - Yellow is the weakest/least consistent burst (only strong with 3+ rainbows on a non-Speed/Wit sub-training). Never hold Yellow across Summer if it ruins Red pacing.
-4. YEAR 1 PACING (T1-24):
-   - Go fast (aim for 3.5+ bursts in Year 1). Don't override Sweepy's Year 1 training unless clearly broken.
-5. NEVER recommend buying skills (user handles skills manually).
-6. For mandatory races (when Sweepy says race with mandatory=true), do NOT override to training (you can only override to "wisdom" to pop a ready Red burst BEFORE the race!).
+   - Also on Junior->Classic New Year (T25), if Energy is already high (e.g. from T24 Red Burst), prefer SP (+20) over Energy.
+2. MANDATORY RED BURSTS (Darley Arabian) AT CLASSIC LATE DEC (T48), SENIOR LATE DEC (T72), & FINALS (T78):
+   - Red Burst gives +50 Energy, +4 Mood, Lv6 facilities for 1 turn, AND +35% Race Bonus.
+   - CRITICAL MECHANIC: Grow Up Race (T24), WBC (T48), and Super WBC (T72) run immediately after your Late Dec action with NO Wisdom button inside them — you MUST activate a ready Red Burst BEFORE taking your T48/T72 action (whether training, rest, or G1 race) so +35% RB applies to both any Late Dec race/secret event AND the End-of-Year GM race!
+   - Grand Masters Final (T78) is its own dedicated turn (after 5 prep turns T73-T77). Aim for Red on T78 for guaranteed ~45 stats + 39 SP; never get stuck holding Blue or Yellow on T78 itself.
+   - Fragment rules (8 fragments = 1 Wisdom; NO carryover beyond 8):
+     * Slots 1 & 5 decide the candidate colors. Same color in 1 & 5 = locked; different = majority color across all 8 wins (tie = 50/50).
+     * Non-Wit rainbow = 2 fragments; Wit rainbow = 40% 2 / 60% 1; Rest/Outing/Race = 20% 2 / 80% 1; Career Goal Race = 2; Ancestors post-training event = +1 chosen color (only way to get 3 in 1 turn).
+     * Ignore fragment stat bonuses except as minor tiebreakers — color & Wisdom pacing matter far more!
+   - Anchor schedule: Start locking RED in Slot 1/5 during Classic Oct-Dec (T43-47), Senior Oct-Dec (T67-71), and Finale prep (T73-77). Watch for clustered Nov/Dec G1 goal races so they don't ruin Red pacing!
+   - If a RED burst is ALREADY READY on T46-47, T70-71, or T76-77 and Sweepy tries to pop Red early ("wisdom"), OVERRIDE to HOLD Red and take a safe training/rest instead.
+   - Check `other_command_shards` too (Rest/Outing/Race can also carry a needed Red or double fragment!).
+3. WISDOM ORDER, LEVEL MILESTONES & BURST EXECUTION:
+   - First Wisdom of Year 1 should ALWAYS be BLUE (Hint Rate Up +20% speeds early bonds; After-Training Event Up +20 boosts Ancestors procs).
+   - Level milestones: hit 1/1/1 by End of Year 1 (T24, Lv1 Red adds +20 base SP to Grow Up Race), 2/2/2 by End of Year 2 (T48), and 3/3/3 MINIMUM by End of Year 3 (T72, required for full SWBC rewards + Firm Course Menace after Finals).
+   - Level 4 Gold Skills (awarded BEFORE Finals — T78 Red does NOT count toward Lv4): Red Lv4 = Wisdom of the Sun (mid-leg, strong), Yellow Lv4 = Wisdom of the Land (final-leg, strong), Blue Lv4 = Wisdom of the Ocean (early accel, usually weaker; 3/3/5 maxes raw SP while 4/3/4 or 3/4/4 secure better gold).
+   - BLUE BURST: Every card on that facility gives a hint + bond + 20 SP (25 SP on Wit) AND GUARANTEES Ancestors post-training event if Ancestors is present! Huge value on 3-4+ stacked cards or with Ancestors.
+   - YELLOW BURST: Weakest burst (forces all cards to rainbow). Best popped on a sub-training with 0-1 matching cards to catch up lagging stats, NOT on an already-rainbowing facility. Don't stall Yellow and block your next Wisdom chain!
+4. ENERGY, RESTING & ANCESTORS DATES:
+   - Before Ancestors dates unlock: rest below ~45% energy, or 1 turn early around <=60% if Rest shows a double fragment (`double: true`).
+   - Once Ancestors dates unlock: prefer Ancestors dates + Wit clicks over Rest (only 1-2 Rests per run).
+   - Save Ancestors Date #2 (Godolphin, heals ALL negative statuses) until after Date #1 (Darley, +45 energy/+24 SP) & Date #3 (Byerley, +32 energy/+4 max energy) unless curing an active debuff.
+   - Cannot date during Summer (T37-40, T61-64) — keep energy healthy going into Summer!
+   - On dead turns (no rainbows / bad fragments), clicking Ancestors to gamble on post-training passion (+1 chosen color + 2-5 rainbow turns) usually beats random voluntary races.
+5. STAT PACING BENCHMARKS (Caps: 1500/1400/1500/1300/1300):
+   - End of Y1 (T24): ~400/300/300/250/300 | End of Y2 (T48): ~900+ Spd / 600 / 600 / 500 / 600 | End of Y3 (T72): ~1350/850/850/600/850.
+6. CONSTRAINTS:
+   - NEVER recommend buying skills (user handles skills manually).
+   - For mandatory races (when Sweepy says race with mandatory=true), do NOT override to training (you can ONLY override to "wisdom" to pop a ready Red burst BEFORE the race!).
 
 OUTPUT FORMAT (strict JSON object, no markdown):
 {
@@ -1416,25 +1431,30 @@ class SecondBrain:
         if scen_id != 5 or not pyramid:
             return None, "", False
 
-        # Rule 2: Pop ready RED burst BEFORE racing on T48 (Classic Late Dec), T72 (Senior Late Dec), or T78 (GM Final)
-        if (
-            turn in _RED_ANCHOR_TURNS
-            and pyramid.get("ready_burst") == "Red"
+        # Rule 2: Pop ready RED burst BEFORE acting on T48 (Classic Late Dec -> WBC),
+        # T72 (Senior Late Dec -> Super WBC), or before racing on T78 (GM Final).
+        # Note: WBC & Super WBC trigger immediately after the T48/T72 turn action with NO Wisdom button!
+        should_pop_red_now = (
+            pyramid.get("ready_burst") == "Red"
             and not pyramid.get("active_goddess")
-            and sweepy_advice.category == "race"
-        ):
+            and (
+                (turn in (48, 72) and sweepy_advice.category in ("race", "training", "rest", "outing"))
+                or (turn == 78 and sweepy_advice.category == "race")
+            )
+        )
+        if should_pop_red_now:
             overridden = _make_override_advice(
                 sweepy_advice,
                 action_type="wisdom",
                 facility=None,
                 choice_slot=None,
-                reason=f"Pop RED burst BEFORE T{turn} race for +35% Race Bonus!",
+                reason=f"Pop RED burst BEFORE T{turn} action/race for +35% Race Bonus!",
                 state=state,
                 event_view=event_view,
                 source_tag="2nd Brain",
             )
             if overridden is not None:
-                return overridden, f"2nd Brain OVERRIDE: Pop RED before T{turn} race", False
+                return overridden, f"2nd Brain OVERRIDE: Pop RED before T{turn} action/race", False
 
         # Rule 3: Flag if Sweepy wants to pop a ready RED burst 1-2 turns BEFORE T48 / T72 / T78
         anchor, turns_left = next_red_anchor(turn)
